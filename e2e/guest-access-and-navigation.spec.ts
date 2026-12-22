@@ -5,6 +5,7 @@ import {
 } from '../shared/guestEntitlements';
 import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
 import {
+  acceptGuestEligibilityApi,
   assertDomAndLayoutIntegrity,
   assertFloatingControlsDoNotObstruct,
   completeEligibilityGate,
@@ -199,27 +200,33 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
   test('rejects direct unauthorized backend API requests for locked Campaign, Academy, and Dynamic endpoints', async ({
     request,
   }) => {
+    const guestHeaders = await acceptGuestEligibilityApi(request);
+
     // 1. Campaign rooms 3..10 must reject guest requests without exposing solutions
     for (const lockedRoomId of [3, 4, 10]) {
       const hintRes = await request.post(`/api/campaign/guest/rooms/${lockedRoomId}/hints`, {
+        headers: guestHeaders,
         data: {},
       });
       expect([401, 403], `Guest hint for room ${lockedRoomId} should be denied`).toContain(
         hintRes.status()
       );
       const solRes = await request.post(`/api/campaign/guest/rooms/${lockedRoomId}/solution`, {
+        headers: guestHeaders,
         data: { solutionProof: 'invalid-proof' },
       });
       expect([401, 403], `Guest solution for room ${lockedRoomId} should be denied`).toContain(
         solRes.status()
       );
       const forfeitRes = await request.post(`/api/campaign/guest/rooms/${lockedRoomId}/forfeit`, {
+        headers: guestHeaders,
         data: {},
       });
       expect([401, 403], `Guest forfeit for room ${lockedRoomId} should be denied`).toContain(
         forfeitRes.status()
       );
       const signedRoomRes = await request.post(`/api/campaign/rooms/${lockedRoomId}/session`, {
+        headers: guestHeaders,
         data: {},
       });
       expect(signedRoomRes.status()).toBe(401);
@@ -227,6 +234,7 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
 
     // 2. Unsolved Room 1 solution must NOT be leaked to guests
     const room1SolRes = await request.post('/api/campaign/guest/rooms/1/solution', {
+      headers: guestHeaders,
       data: { solutionProof: 'invalid-proof' },
     });
     expect([401, 403]).toContain(room1SolRes.status());
@@ -242,32 +250,36 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
     expect(lockedChallenge).toBeTruthy();
 
     const lockedDetailRes = await request.get(
-      `/api/academy/challenges/${lockedChallenge!.challengeId}`
+      `/api/academy/challenges/${lockedChallenge!.challengeId}`,
+      { headers: guestHeaders }
     );
     expect([401, 403]).toContain(lockedDetailRes.status());
     const lockedSubmitRes = await request.post(
       `/api/academy/challenges/${lockedChallenge!.challengeId}/submit`,
-      { data: { answers: {} } }
+      { headers: guestHeaders, data: { answers: {} } }
     );
     expect([401, 403]).toContain(lockedSubmitRes.status());
     const lockedRevealRes = await request.post(
       `/api/academy/challenges/${lockedChallenge!.challengeId}/reveal-solution`,
-      { data: {} }
+      { headers: guestHeaders, data: {} }
     );
     expect([401, 403]).toContain(lockedRevealRes.status());
 
     // 4. Dynamic generation must reject guests before calling Gemini
     const genRes = await request.post('/api/dynamic-challenges/generate', {
+      headers: guestHeaders,
       data: { difficulty: 'Easy', domain: 'Any Domain' },
     });
     expect([401, 403]).toContain(genRes.status());
     const genStreamRes = await request.post('/api/dynamic-challenges/generate-stream', {
+      headers: guestHeaders,
       data: { difficulty: 'Easy', domain: 'Any Domain' },
     });
     expect([401, 403]).toContain(genStreamRes.status());
 
-    // 5. Guest sample endpoint works without auth and exposes only public selection fields
+    // 5. Guest sample endpoint works with guest eligibility token and exposes only public selection fields
     const sampleRes = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      headers: guestHeaders,
       data: {},
     });
     expect(sampleRes.status()).toBe(200);

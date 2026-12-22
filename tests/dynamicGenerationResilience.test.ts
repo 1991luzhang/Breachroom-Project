@@ -36,6 +36,7 @@ import {
   withRawSelectionTasks,
   withSelectionTasks,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function makeDailyQuotaError(): Error {
   const err = new Error(
@@ -362,12 +363,12 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       store,
       gemini: fakeGemini,
       enableFrontendMiddleware: false,
-      tokenVerifier: async (tok) => {
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(async (tok) => {
         if (tok === 'user-tok') {
           return { uid: 'uid-pool-1', email: 'player@example.com', name: 'Player', emailVerified: true };
         }
         throw new Error('Unauthorized');
-      },
+      }, store),
     });
 
     // 1) First call succeeds live and persists into fallback pool
@@ -459,12 +460,12 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       store,
       gemini: fakeGemini,
       enableFrontendMiddleware: false,
-      tokenVerifier: async () => ({
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(async () => ({
         uid: 'uid-dedupe-1',
         email: 'dedupe@example.com',
         name: 'Dedupe Tester',
         emailVerified: true,
-      }),
+      }), store),
     });
 
     // 1) Fire two concurrent requests from the same user -> one succeeds (200), duplicate is blocked (409)
@@ -616,7 +617,7 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       config,
       store,
       logger,
-      tokenVerifier: async (token) => {
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(async (token) => {
         if (token === 'valid-res-token') {
           return {
             uid: 'uid-resilience-op',
@@ -626,7 +627,7 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
           };
         }
         throw new Error('Unauthorized');
-      },
+      }, store),
       enableFrontendMiddleware: false,
       gemini: {
         generateScenario: async () => {

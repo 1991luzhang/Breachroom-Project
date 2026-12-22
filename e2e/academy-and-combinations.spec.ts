@@ -7,6 +7,7 @@ import {
   installMockFirebaseAuth,
   revealNextFloatingHint,
   signInViaAuthModal,
+  stripMockAuthForLocalAcademyServer,
   TEST_ACCOUNT_A,
 } from './helpers/breachroomFixtures';
 
@@ -62,12 +63,8 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
       });
     });
 
-    // Strip fake E2E Bearer token on Module 01 #1 Academy API calls so the local server grades deterministically without requiring real Firebase tokens
-    await page.route('**/api/academy/challenges/**', async (route) => {
-      const headers = { ...route.request().headers() };
-      delete headers.authorization;
-      await route.continue({ headers });
-    });
+    // Strip fake E2E Bearer token on Module 01 #1 Academy API calls while retaining guest eligibility token so local server grades deterministically
+    await stripMockAuthForLocalAcademyServer(page);
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await completeEligibilityGate(page);

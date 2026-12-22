@@ -15,6 +15,7 @@ import {
 } from '../../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../../server/logger';
 import { LocalAtomicStore } from '../../server/store';
+import { wrapTokenVerifierWithTestEligibility } from '../helpers/eligibilityBackendHelper';
 import { streamTutorQuestion, TutorClientError } from '../../src/utils/tutorClient';
 import { fetchWithTimeout } from '../../src/utils/fetchWithTimeout';
 
@@ -242,7 +243,10 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
       config,
       store,
       gemini: gateway,
-      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(
+        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+        store
+      ),
       logger,
       metrics,
       enableFrontendMiddleware: false,
@@ -320,7 +324,10 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
       config,
       store,
       gemini: gateway,
-      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(
+        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+        store
+      ),
       logger,
       metrics,
       enableFrontendMiddleware: false,

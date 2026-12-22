@@ -32,6 +32,7 @@ import {
   GenerateChallengeError,
 } from '../src/utils/dynamicChallenges';
 import { withRawSelectionTasks, withSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-audit-'));
@@ -507,7 +508,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
       config,
       store,
       gemini: fakeGemini,
-      tokenVerifier: mockTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, store),
       logger: new StructuredLogger(false),
       enableFrontendMiddleware: false,
     });
@@ -670,7 +671,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
       config: configA,
       store: storeA,
       gemini: fakeGeminiA,
-      tokenVerifier: mockTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, storeA),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -740,7 +741,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
       config: configB,
       store: storeB,
       gemini: fakeGeminiA,
-      tokenVerifier: mockTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, storeB),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });

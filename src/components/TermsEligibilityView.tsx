@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ArrowRight, Loader2, ShieldCheck } from 'lucide-react';
 
 export interface TermsEligibilityViewProps {
   ageConfirmed: boolean;
@@ -10,6 +10,8 @@ export interface TermsEligibilityViewProps {
   onOpenTermsOfService: () => void;
   onOpenPrivacyPolicy: () => void;
   accountEmail?: string | null;
+  isSubmitting?: boolean;
+  errorMessage?: string | null;
 }
 
 export function TermsEligibilityView({
@@ -21,6 +23,8 @@ export function TermsEligibilityView({
   onOpenTermsOfService,
   onOpenPrivacyPolicy,
   accountEmail,
+  isSubmitting = false,
+  errorMessage = null,
 }: TermsEligibilityViewProps) {
   const canContinue = ageConfirmed && termsAccepted;
 
@@ -136,20 +140,45 @@ export function TermsEligibilityView({
           </div>
         </div>
 
-        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          Confirmation applies only to your current browser session and does not save permanent consent records. You can review legal documents, contact support, switch themes, or sign in before continuing.
+        <p
+          data-testid="eligibility-persistence-note"
+          className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed"
+        >
+          {accountEmail
+            ? 'Your confirmation is saved to your signed-in account for the current Terms of Use and Privacy Policy versions. You can review legal documents, contact support, switch themes, or sign out before continuing.'
+            : 'Your confirmation is stored for your current browser session so reloading keeps your session active. Signing in saves acceptance to your account for the current Terms of Use and Privacy Policy versions.'}
         </p>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            data-testid="eligibility-submit-error"
+            className="flex items-start gap-2.5 p-3 rounded-lg border border-rose-300 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 leading-relaxed"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" aria-hidden="true" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
 
         <div className="pt-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <button
             type="button"
             data-testid="eligibility-continue-btn"
-            disabled={!canContinue}
+            disabled={!canContinue || isSubmitting}
             onClick={onContinue}
             className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-500 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-white dark:text-slate-950 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400"
           >
-            <span>Continue</span>
-            <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                <span>Confirming...</span>
+              </>
+            ) : (
+              <>
+                <span>Continue</span>
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </>
+            )}
           </button>
         </div>
       </div>

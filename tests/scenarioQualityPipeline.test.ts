@@ -36,6 +36,7 @@ import {
   toRawSelectionTasks,
   withRawSelectionTasks,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-qa-pipeline-'));
@@ -900,7 +901,14 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
         emailVerified: true,
         name: 'QA Engineer',
       }));
-      const { app } = await createApp({ config, store, gemini: gateway, tokenVerifier, logger, metrics });
+      const { app } = await createApp({
+        config,
+        store,
+        gemini: gateway,
+        tokenVerifier: wrapTokenVerifierWithTestEligibility(tokenVerifier, store),
+        logger,
+        metrics,
+      });
 
       // 1. Unfixable quality gate rejection must return friendly 502 error, refund player quota, and save NOTHING to Challenge Library
       const rejectedRes = await request(app)

@@ -37,6 +37,19 @@ import {
 } from '../shared/guestEntitlements';
 import { createGuestSampleDynamicSession } from './guestSampleChallenge';
 import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+  ELIGIBILITY_TOKEN_HEADER,
+  isCurrentLegalAcceptanceRecord,
+  MINIMUM_AGE_REQUIREMENT,
+} from '../shared/eligibility';
+import {
+  buildEligibilityRequiredPayload,
+  createRequireEligibilityMiddleware,
+  mintGuestEligibilityToken,
+  verifyGuestEligibilityToken,
+} from './eligibility';
+import {
   classifyGeminiError,
   createGeminiGateway,
   CUSTOMER_DEADLINE_EXCEEDED_MESSAGE,
@@ -443,6 +456,7 @@ export interface AppDependencies {
   metrics?: MetricsRegistry;
   feedbackMailer?: FeedbackMailer;
   enableFrontendMiddleware?: boolean;
+  requiredPolicyVersions?: { termsVersion: string; privacyVersion: string };
 }
 
 export async function createApp(deps: AppDependencies = {}) {
@@ -452,6 +466,10 @@ export async function createApp(deps: AppDependencies = {}) {
   const store = deps.store ?? new LocalAtomicStore(config);
   const feedbackMailer = deps.feedbackMailer ?? createFeedbackMailer(config);
   const feedbackDuplicateGuard = new FeedbackDuplicateGuard();
+  const getRequiredVersions = () => ({
+    termsVersion: deps.requiredPolicyVersions?.termsVersion ?? CURRENT_TERMS_VERSION,
+    privacyVersion: deps.requiredPolicyVersions?.privacyVersion ?? CURRENT_PRIVACY_VERSION,
+  });
   const budgetGuard: GlobalBudgetGuard = {
     reserveAttempt: (reserveTokens, stage) => {
       const tutorHeadroom =
@@ -486,6 +504,14 @@ export async function createApp(deps: AppDependencies = {}) {
   const authMw = createAuthMiddleware(tokenVerifier, logger);
   const optionalAuth = asyncHandler(authMw.optionalAuth);
   const requireAuth = asyncHandler(authMw.requireAuth);
+  const requireEligibility = asyncHandler(
+    createRequireEligibilityMiddleware({
+      store,
+      config,
+      logger,
+      getRequiredVersions,
+    })
+  );
   const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
   const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
   const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
@@ -621,7 +647,10 @@ export async function createApp(deps: AppDependencies = {}) {
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Request-Id, X-Eligibility-Token'
+    );
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
 
     if (req.method === 'OPTIONS') {
@@ -643,10 +672,156 @@ export async function createApp(deps: AppDependencies = {}) {
     createAcademyRouter({
       asyncHandler,
       optionalAuth,
+      requireEligibility,
       resolveActor,
       store,
       config,
       metrics,
+    })
+  );
+
+  // Versioned Terms of Use & 18+ eligibility status check (supports guests & signed-in accounts)
+  app.get(
+    '/api/eligibility/status',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const versions = getRequiredVersions();
+      const uid = req.authUser?.uid ?? null;
+      if (uid) {
+        const record = await store.getUserLegalAcceptance(uid);
+        const eligible = isCurrentLegalAcceptanceRecord(
+          record,
+          versions.termsVersion,
+          versions.privacyVersion
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          eligible,
+          scope: 'user',
+          requiredTermsVersion: versions.termsVersion,
+          requiredPrivacyVersion: versions.privacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          acceptedTermsVersion: record?.termsVersion ?? null,
+          acceptedPrivacyVersion: record?.privacyVersion ?? null,
+          acceptedAt: record?.acceptedAt ?? null,
+        });
+        return;
+      }
+
+      const verified = verifyGuestEligibilityToken(req.header(ELIGIBILITY_TOKEN_HEADER), {
+        config,
+        requiredTermsVersion: versions.termsVersion,
+        requiredPrivacyVersion: versions.privacyVersion,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        eligible: verified.valid,
+        scope: 'guest',
+        requiredTermsVersion: versions.termsVersion,
+        requiredPrivacyVersion: versions.privacyVersion,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        acceptedTermsVersion: verified.termsVersion,
+        acceptedPrivacyVersion: verified.privacyVersion,
+        acceptedAt: verified.acceptedAt,
+      });
+    })
+  );
+
+  // Persist user acceptance (by UID) or mint signed browser-session guest confirmation token
+  app.post(
+    '/api/eligibility/accept',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`eligibility-accept:${actor.subjectKey}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many confirmation attempts. Please wait a moment and try again.',
+          retryAfterSeconds: rl.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const versions = getRequiredVersions();
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.ageConfirmed !== true || body.termsAccepted !== true) {
+        res.status(400).json({
+          error:
+            'You must confirm that you are at least 18 years old and agree to the Terms of Use and Privacy Policy.',
+          errorCode: 'eligibility_confirmation_incomplete',
+        });
+        return;
+      }
+
+      const suppliedTermsVersion =
+        typeof body.termsVersion === 'string' && body.termsVersion.trim()
+          ? body.termsVersion.trim().slice(0, 64)
+          : versions.termsVersion;
+      const suppliedPrivacyVersion =
+        typeof body.privacyVersion === 'string' && body.privacyVersion.trim()
+          ? body.privacyVersion.trim().slice(0, 64)
+          : versions.privacyVersion;
+
+      if (
+        suppliedTermsVersion !== versions.termsVersion ||
+        suppliedPrivacyVersion !== versions.privacyVersion
+      ) {
+        res.status(409).json({
+          error:
+            'The Terms of Use or Privacy Policy version has changed. Please review the latest terms and confirm again.',
+          errorCode: 'eligibility_version_mismatch',
+          requiredTermsVersion: versions.termsVersion,
+          requiredPrivacyVersion: versions.privacyVersion,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (req.authUser?.uid) {
+        const saved = await store.saveUserLegalAcceptance({
+          uid: req.authUser.uid,
+          termsVersion: versions.termsVersion,
+          privacyVersion: versions.privacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          ageConfirmed: true,
+          termsAccepted: true,
+          acceptedAt: nowIso,
+          updatedAt: nowIso,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          eligible: true,
+          scope: 'user',
+          requiredTermsVersion: versions.termsVersion,
+          requiredPrivacyVersion: versions.privacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          acceptedTermsVersion: saved.termsVersion,
+          acceptedPrivacyVersion: saved.privacyVersion,
+          acceptedAt: saved.acceptedAt,
+        });
+        return;
+      }
+
+      const minted = mintGuestEligibilityToken({
+        config,
+        termsVersion: versions.termsVersion,
+        privacyVersion: versions.privacyVersion,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        eligible: true,
+        scope: 'guest',
+        requiredTermsVersion: versions.termsVersion,
+        requiredPrivacyVersion: versions.privacyVersion,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        acceptedTermsVersion: versions.termsVersion,
+        acceptedPrivacyVersion: versions.privacyVersion,
+        acceptedAt: minted.acceptedAt,
+        guestToken: minted.token,
+        expiresAt: minted.expiresAt,
+      });
     })
   );
 
@@ -1178,6 +1353,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/account/migrate-progress',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
     const uid = req.authUser!.uid;
     const rl = await store.consumeRateLimit(`migrate:${uid}`, 10, 60_000);
@@ -1292,6 +1468,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/rooms/:roomId/session',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(`campaign-session:${uid}`, 30, 60_000);
@@ -1343,6 +1520,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.put(
     '/api/campaign/rooms/:roomId/draft',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(`campaign-draft:${uid}`, 120, 60_000);
@@ -1421,6 +1599,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/sessions/:sessionId/hints',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -1488,6 +1667,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/sessions/:sessionId/mistake',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -1556,6 +1736,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/rooms/:roomId/forfeit',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const roomId = Number(req.params.roomId);
@@ -1632,6 +1813,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/rooms/:roomId/complete',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const roomId = Number(req.params.roomId);
@@ -1792,6 +1974,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/campaign/rooms/:roomId/solution',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(`campaign-sol:${uid}`, 60, 60_000);
@@ -1825,6 +2008,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/rooms/2/lookup',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(`campaign-r2lookup:${actor.subjectKey}`, 60, 60_000);
@@ -1850,6 +2034,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/guest/rooms/:roomId/hints',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(`guest-campaign-hint:${actor.subjectKey}`, 60, 60_000);
@@ -1898,6 +2083,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/guest/rooms/:roomId/forfeit',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(`guest-campaign:${actor.subjectKey}`, 30, 60_000);
@@ -1951,6 +2137,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/guest/rooms/:roomId/verify',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(`guest-campaign:${actor.subjectKey}`, 45, 60_000);
@@ -2123,6 +2310,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/guest/rooms/:roomId/solution',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(`guest-campaign-sol:${actor.subjectKey}`, 60, 60_000);
@@ -2165,6 +2353,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/campaign/intel/:intelId/read',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const intelId = sanitizeText(req.params.intelId, 32);
@@ -2204,6 +2393,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/leaderboard',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -2307,6 +2497,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/dynamic-challenges/pool-availability',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rawDifficulty = typeof req.query.difficulty === 'string' ? req.query.difficulty.trim() : '';
@@ -2367,6 +2558,19 @@ export async function createApp(deps: AppDependencies = {}) {
         errorCode: 'auth_required',
         retryable: false,
       });
+      return;
+    }
+
+    const requiredVersions = getRequiredVersions();
+    const legalRecord = await store.getUserLegalAcceptance(actor.uid);
+    if (
+      !isCurrentLegalAcceptanceRecord(
+        legalRecord,
+        requiredVersions.termsVersion,
+        requiredVersions.privacyVersion
+      )
+    ) {
+      res.status(403).json(buildEligibilityRequiredPayload(requiredVersions));
       return;
     }
 
@@ -3560,7 +3764,11 @@ export async function createApp(deps: AppDependencies = {}) {
         unexpectedErr instanceof Error
           ? unexpectedErr.message
           : 'Unexpected challenge generation storage or initialization error';
-      for (const secret of [config.geminiApiKey, config.scenarioSealSecret]) {
+      for (const secret of [
+        config.geminiApiKey,
+        config.scenarioSealSecret,
+        config.eligibilityTokenSecret,
+      ]) {
         if (secret && secret.trim().length > 0) {
           safeReason = safeReason.split(secret).join('[REDACTED]');
         }
@@ -3631,6 +3839,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/guest-sample/session',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(
@@ -3707,6 +3916,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/dynamic-challenges/library',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -3891,6 +4101,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/library/seal-missing',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -3974,6 +4185,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/dynamic-challenges/library/:challengeId/sync',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4104,6 +4316,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/library/:challengeId/resume',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4349,6 +4562,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/library/:challengeId/replay',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4716,13 +4930,24 @@ export async function createApp(deps: AppDependencies = {}) {
     });
   });
 
-  app.get('/api/dynamic-challenges/library/:challengeId/review', requireAuth, handleReviewSavedChallenge);
-  app.post('/api/dynamic-challenges/library/:challengeId/review', requireAuth, handleReviewSavedChallenge);
+  app.get(
+    '/api/dynamic-challenges/library/:challengeId/review',
+    requireAuth,
+    requireEligibility,
+    handleReviewSavedChallenge
+  );
+  app.post(
+    '/api/dynamic-challenges/library/:challengeId/review',
+    requireAuth,
+    requireEligibility,
+    handleReviewSavedChallenge
+  );
 
   // Dynamic Challenge Library: Save investigation draft (works even when Gemini quota is exhausted)
   app.put(
     '/api/dynamic-challenges/library/:challengeId/draft',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4797,6 +5022,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.patch(
     '/api/dynamic-challenges/library/:challengeId/favorite',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4849,6 +5075,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.delete(
     '/api/dynamic-challenges/library/:challengeId',
     requireAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
       const rl = await store.consumeRateLimit(
@@ -4887,6 +5114,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/:sessionId/hints',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -4998,6 +5226,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/:sessionId/submit',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
     const actor = resolveActor(req);
     const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -5314,6 +5543,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/:sessionId/give-up',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -5499,6 +5729,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/dynamic-challenges/:sessionId/replay',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const sessionId = sanitizeText(req.params.sessionId, 64);
@@ -5640,6 +5871,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/tutor/chat',
     optionalAuth,
+    requireEligibility,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const body = (req.body ?? {}) as Record<string, unknown>;

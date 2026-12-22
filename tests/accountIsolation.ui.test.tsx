@@ -33,6 +33,8 @@ vi.mock('../src/utils/firestoreSync', () => ({
   syncUserProfileToFirestore: vi.fn(async () => {}),
   syncCampaignSummaryToFirestore: vi.fn(async () => {}),
   syncRoomCompletionToFirestore: vi.fn(async () => {}),
+  loadLegalAcceptanceFromFirestore: vi.fn(async () => null),
+  saveLegalAcceptanceToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({
@@ -46,7 +48,11 @@ vi.mock('../src/utils/sound', () => ({
 
 import App from '../src/App';
 import { saveProgress } from '../src/utils/storage';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  makeEligibilityAcceptJson,
+  makeEligibilityStatusJson,
+} from './helpers/eligibilityTestHelper';
 
 function makeUser(uid: string, email: string, displayName: string): User {
   return {
@@ -91,6 +97,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
 
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     mockAuthState.authReady = true;
     mockAuthState.user = null;
     mockAuthState.idToken = null;
@@ -99,6 +106,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    window.sessionStorage.clear();
     vi.clearAllMocks();
   });
 
@@ -183,12 +191,35 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       },
     };
 
+    let aliceAccepted = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const headers = new Headers(init?.headers);
       const authHeader = headers.get('Authorization') || '';
       const token = authHeader.replace(/^Bearer\s+/i, '');
 
+      if (url.includes('/api/eligibility/status')) {
+        const isAlice = token === 'token-uid-alice';
+        const eligible = isAlice ? aliceAccepted : true;
+        return new Response(
+          JSON.stringify(
+            makeEligibilityStatusJson({
+              eligible,
+              scope: token ? 'user' : 'guest',
+            })
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/eligibility/accept')) {
+        if (token === 'token-uid-alice') {
+          aliceAccepted = true;
+        }
+        return new Response(
+          JSON.stringify(makeEligibilityAcceptJson(token ? 'user' : 'guest')),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (url.endsWith('/api/account/progress')) {
         const uid = token.replace(/^token-/, '');
         return new Response(JSON.stringify(serverProfiles[uid]), {
@@ -219,7 +250,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Account navigation shows Firebase display name ("Alice"), not Campaign callsign ("AliceSec")
     await waitFor(() => {
@@ -296,10 +327,31 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       resolveAliceProgress = resolve;
     });
 
+    let aliceAccepted = false;
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const token = new Headers(init?.headers).get('Authorization') || '';
 
+      if (url.includes('/api/eligibility/status')) {
+        const eligible = token.includes('uid-alice') ? aliceAccepted : true;
+        return Promise.resolve(
+          new Response(JSON.stringify(makeEligibilityStatusJson({ eligible, scope: 'user' })), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/eligibility/accept')) {
+        if (token.includes('uid-alice')) {
+          aliceAccepted = true;
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeEligibilityAcceptJson('user')), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
       if (url.endsWith('/api/account/progress')) {
         if (token.includes('uid-alice')) {
           return deferredAliceProgress;
@@ -341,7 +393,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Loading state shows while Alice's sync is in-flight
     expect(screen.getByText('Initializing account workspace...')).toBeInTheDocument();
@@ -427,10 +479,27 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
 
     const migrateBodies: Array<{ guestSnapshotId?: string; rooms: string[] }> = [];
 
+    let aliceAccepted = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const token = new Headers(init?.headers).get('Authorization') || '';
 
+      if (url.includes('/api/eligibility/status')) {
+        const eligible = token.includes('uid-alice') ? aliceAccepted : true;
+        return new Response(
+          JSON.stringify(makeEligibilityStatusJson({ eligible, scope: 'user' })),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/eligibility/accept')) {
+        if (token.includes('uid-alice')) {
+          aliceAccepted = true;
+        }
+        return new Response(
+          JSON.stringify(makeEligibilityAcceptJson('user')),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (url.endsWith('/api/account/progress')) {
         const uid = token.includes('uid-alice') ? 'uid-alice' : 'uid-bob';
         return new Response(
@@ -493,7 +562,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('region', { name: 'Guest Progress Import Option' })).toBeInTheDocument();

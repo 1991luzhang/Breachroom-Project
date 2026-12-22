@@ -9,6 +9,10 @@ import type { GeminiGateway, GeneratedScenarioData } from '../server/gemini';
 import { SEED_FALLBACK_POOL_SCENARIOS } from '../server/fallbackPool';
 import type { TokenVerifier } from '../server/auth';
 import { LocalAtomicStore } from '../server/store';
+import {
+  acceptGuestEligibilityInTest,
+  wrapTokenVerifierWithTestEligibility,
+} from './helpers/eligibilityBackendHelper';
 
 function makeDailyQuotaError(): Error {
   const err = new Error(
@@ -149,10 +153,11 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       quotaFreeDaily: 20,
       quotaFreeMonthly: 100,
     });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini,
       enableFrontendMiddleware: false,
     });
@@ -231,7 +236,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       await createApp({
         config: config1,
         store: store1,
-        tokenVerifier: createTokenVerifier(),
+        tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store1),
         gemini,
         enableFrontendMiddleware: false,
       })
@@ -287,11 +292,12 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       quotaFreeDaily: 20,
       quotaFreeMonthly: 100,
     });
+    const store2 = new LocalAtomicStore(config2);
     const app2 = (
       await createApp({
         config: config2,
-        store: new LocalAtomicStore(config2),
-        tokenVerifier: createTokenVerifier(),
+        store: store2,
+        tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store2),
         gemini: {
           generateScenario: generateSpyAfterRestart,
         },
@@ -335,10 +341,11 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       quotaFreeDaily: 20,
       quotaFreeMonthly: 100,
     });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: { generateScenario: generateSpy },
       enableFrontendMiddleware: false,
     });
@@ -438,10 +445,11 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const dataDir = createTempDir();
     const scenario = makeGeneratedScenario(0);
     const config = loadServerConfig({ dataDir });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: vi.fn(async () => scenario),
       },
@@ -534,10 +542,11 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       if (quotaExhausted) throw makeDailyQuotaError();
       return scenario;
     });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: generateSpy,
       },
@@ -603,7 +612,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: vi.fn(async () => makeGeneratedScenario(idx++)),
       },
@@ -662,10 +671,11 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       quotaFreeDaily: 20,
       quotaFreeMonthly: 100,
     });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: vi.fn(async () => makeGeneratedScenario(idx++)),
       },
@@ -720,13 +730,15 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       dataDir,
       fallbackChallengePoolEnabled: false,
     });
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
-      tokenVerifier: createTokenVerifier(),
+      store,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: { generateScenario },
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
@@ -747,6 +759,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     // Guest cannot replay a signed-in user's session
     const crossGuestRes = await request(app)
       .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
+      .set(guestHeaders)
       .set('X-Forwarded-For', '198.51.100.99')
       .send({});
     expect(crossGuestRes.status).toBe(404);

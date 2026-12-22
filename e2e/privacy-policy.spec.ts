@@ -4,6 +4,7 @@ import {
   completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
+  stripMockAuthForLocalAcademyServer,
   TEST_ACCOUNT_A,
 } from './helpers/breachroomFixtures';
 
@@ -144,11 +145,7 @@ test.describe('Phase 1.1 — Standalone Privacy Policy & Footer Integration', ()
       });
     });
 
-    await page.route('**/api/academy/challenges/**', async (route) => {
-      const headers = { ...route.request().headers() };
-      delete headers.authorization;
-      await route.continue({ headers });
-    });
+    await stripMockAuthForLocalAcademyServer(page);
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await completeEligibilityGate(page);

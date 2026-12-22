@@ -32,6 +32,7 @@ import {
 } from '../src/utils/firestoreSync';
 import { fetchMissingScenarioSeals } from '../src/utils/dynamicChallenges';
 import type { SavedChallengeSummary } from '../src/types/game';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const tempDirs: string[] = [];
 
@@ -258,10 +259,11 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       quotaFreeDaily: 25,
       quotaFreeMonthly: 100,
     });
+    const storeA = new LocalAtomicStore(configA);
     const { app: appA } = await createApp({
       config: configA,
-      store: new LocalAtomicStore(configA),
-      tokenVerifier: createTokenVerifier(),
+      store: storeA,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeA),
       gemini: {
         generateScenario: generateSpyA,
       },
@@ -328,10 +330,11 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       quotaFreeDaily: 25,
       quotaFreeMonthly: 100,
     });
+    const storeB = new LocalAtomicStore(configB);
     const { app: appB } = await createApp({
       config: configB,
-      store: new LocalAtomicStore(configB),
-      tokenVerifier: createTokenVerifier(),
+      store: storeB,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeB),
       gemini: {
         generateScenario: generateSpyB,
         askTutorStream: async (params, onDelta) => {
@@ -449,10 +452,11 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       geminiApiKey: 'shared-project-key-123',
       fallbackChallengePoolEnabled: false,
     });
+    const storeC = new LocalAtomicStore(configC);
     const { app: appC } = await createApp({
       config: configC,
-      store: new LocalAtomicStore(configC),
-      tokenVerifier: createTokenVerifier(),
+      store: storeC,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeC),
       gemini: {
         generateScenario: generateSpyB,
         askTutorStream: async (params, onDelta) => {
@@ -552,7 +556,7 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     const { app: appLegacyA } = await createApp({
       config: configLegacyA,
       store: storeLegacyA,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeLegacyA),
       gemini: {
         generateScenario: async () => scenario,
       },
@@ -583,11 +587,12 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       scenarioSealSecret: sharedScenarioSealSecret,
       fallbackChallengePoolEnabled: false,
     });
+    const storeB = new LocalAtomicStore(configB);
     const { app: appB } = await createApp({
       config: configB,
-      store: new LocalAtomicStore(configB),
+      store: storeB,
       logger: loggerB,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeB),
       gemini: {
         generateScenario: async () => {
           throw new Error('Must not regenerate');
@@ -619,10 +624,11 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       scenarioSealSecret: sharedScenarioSealSecret,
       fallbackChallengePoolEnabled: false,
     });
+    const storeUpgradedA = new LocalAtomicStore(configUpgradedA);
     const { app: appUpgradedA } = await createApp({
       config: configUpgradedA,
-      store: new LocalAtomicStore(configUpgradedA),
-      tokenVerifier: createTokenVerifier(),
+      store: storeUpgradedA,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), storeUpgradedA),
       gemini: {
         generateScenario: async () => scenario,
       },
@@ -874,7 +880,7 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: generateSpy,
       },
@@ -969,7 +975,7 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       config,
       store,
       logger,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: async () => makeScenarioData(0),
       },
@@ -1059,7 +1065,7 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: createTokenVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
       gemini: {
         generateScenario: async () => scenario,
       },

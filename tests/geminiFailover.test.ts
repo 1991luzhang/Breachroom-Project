@@ -26,6 +26,7 @@ import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
 import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-failover-'));
@@ -546,7 +547,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
-      tokenVerifier: failoverTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(failoverTokenVerifier, store),
       enableFrontendMiddleware: false,
     });
 
@@ -614,7 +615,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
-      tokenVerifier: failoverTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(failoverTokenVerifier, store),
       enableFrontendMiddleware: false,
     });
 
@@ -676,7 +677,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
-      tokenVerifier: failoverTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(failoverTokenVerifier, store),
       enableFrontendMiddleware: false,
     });
 
@@ -749,12 +750,15 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
-      tokenVerifier: async () => ({
-        uid: 'campaign-offline-user',
-        email: 'campaign@example.com',
-        name: 'Campaign Analyst',
-        emailVerified: true,
-      }),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(
+        async () => ({
+          uid: 'campaign-offline-user',
+          email: 'campaign@example.com',
+          name: 'Campaign Analyst',
+          emailVerified: true,
+        }),
+        store
+      ),
       enableFrontendMiddleware: false,
     });
 
@@ -888,7 +892,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
-      tokenVerifier: failoverTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(failoverTokenVerifier, store),
       enableFrontendMiddleware: false,
     });
 
@@ -1002,7 +1006,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics: new MetricsRegistry(),
       gemini: gateway2,
-      tokenVerifier: failoverTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(failoverTokenVerifier, store),
       enableFrontendMiddleware: false,
     });
 

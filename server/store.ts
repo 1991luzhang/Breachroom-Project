@@ -15,6 +15,10 @@ import {
   isSolvedRoomRecord,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
+import {
+  MINIMUM_AGE_REQUIREMENT,
+  type UserLegalAcceptanceRecord,
+} from '../shared/eligibility';
 import type {
   NetworkTopologyData,
   RubricCategoryAssessment,
@@ -1110,6 +1114,8 @@ export interface PersistenceStore {
   }>;
   getLeaderboard(limit?: number): Promise<VerifiedLeaderboardEntry[]>;
   getLeaderboardRank(uid: string): Promise<{ rank: number | null; totalRankedPlayers: number }>;
+  getUserLegalAcceptance(uid: string): Promise<UserLegalAcceptanceRecord | null>;
+  saveUserLegalAcceptance(record: UserLegalAcceptanceRecord): Promise<UserLegalAcceptanceRecord>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
@@ -2351,6 +2357,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
   private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
   private readonly deletedChallenges = new Map<string, DeletedChallengeTombstoneRecord>();
+  private readonly legalAcceptances = new Map<string, UserLegalAcceptanceRecord>();
   private tombstoneReadError: Error | null = null;
 
   private readonly files: {
@@ -2370,6 +2377,7 @@ export class LocalAtomicStore implements PersistenceStore {
     userSavedChallenges: string;
     challengeAttempts: string;
     deletedChallenges: string;
+    legalAcceptances: string;
   };
 
   constructor(private readonly config: ServerConfig) {
@@ -2390,6 +2398,7 @@ export class LocalAtomicStore implements PersistenceStore {
       userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
       challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
       deletedChallenges: path.join(config.dataDir, 'deleted-dynamic-challenges.json'),
+      legalAcceptances: path.join(config.dataDir, 'legal-acceptances.json'),
     };
     this.ensureDir();
     this.hydrateFromDisk();
@@ -2542,6 +2551,34 @@ export class LocalAtomicStore implements PersistenceStore {
     const rawUsers = this.readJsonFile<UserServerProgress[]>(this.files.users, []);
     for (const u of rawUsers) {
       if (u && typeof u.uid === 'string') this.users.set(u.uid, u);
+    }
+
+    const rawLegalAcceptances = this.readJsonFile<UserLegalAcceptanceRecord[]>(
+      this.files.legalAcceptances,
+      []
+    );
+    for (const rec of rawLegalAcceptances) {
+      if (
+        rec &&
+        typeof rec.uid === 'string' &&
+        typeof rec.termsVersion === 'string' &&
+        typeof rec.privacyVersion === 'string' &&
+        rec.ageConfirmed === true &&
+        rec.termsAccepted === true &&
+        rec.minimumAge === MINIMUM_AGE_REQUIREMENT &&
+        typeof rec.acceptedAt === 'string'
+      ) {
+        this.legalAcceptances.set(rec.uid, {
+          uid: rec.uid,
+          termsVersion: rec.termsVersion,
+          privacyVersion: rec.privacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          ageConfirmed: true,
+          termsAccepted: true,
+          acceptedAt: rec.acceptedAt,
+          ...(typeof rec.updatedAt === 'string' ? { updatedAt: rec.updatedAt } : {}),
+        });
+      }
     }
 
     const rawLb = this.readJsonFile<VerifiedLeaderboardEntry[]>(this.files.leaderboard, []);
@@ -2826,6 +2863,10 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private persistUsers(): void {
     this.writeJsonAtomic(this.files.users, Array.from(this.users.values()));
+  }
+
+  private persistLegalAcceptances(): void {
+    this.writeJsonAtomic(this.files.legalAcceptances, Array.from(this.legalAcceptances.values()));
   }
 
   private persistLeaderboard(): void {
@@ -6320,12 +6361,38 @@ export class LocalAtomicStore implements PersistenceStore {
     };
   }
 
+  async getUserLegalAcceptance(uid: string): Promise<UserLegalAcceptanceRecord | null> {
+    const rec = this.legalAcceptances.get(uid);
+    return rec ? { ...rec } : null;
+  }
+
+  async saveUserLegalAcceptance(
+    record: UserLegalAcceptanceRecord
+  ): Promise<UserLegalAcceptanceRecord> {
+    return this.runWithLock(`legal:${record.uid}`, () => {
+      const sanitized: UserLegalAcceptanceRecord = {
+        uid: record.uid,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        ageConfirmed: true,
+        termsAccepted: true,
+        acceptedAt: record.acceptedAt,
+        updatedAt: record.updatedAt ?? record.acceptedAt,
+      };
+      this.legalAcceptances.set(record.uid, sanitized);
+      this.persistLegalAcceptances();
+      return { ...sanitized };
+    });
+  }
+
   async flush(): Promise<void> {
     this.persistSessions();
     this.persistCampaignSessions();
     this.persistQuotas();
     this.persistDynamicStats();
     this.persistUsers();
+    this.persistLegalAcceptances();
     this.persistLeaderboard();
     this.persistClaimedGuestSnapshots();
     this.persistValidatedPool();
@@ -9964,6 +10031,76 @@ export async function createPersistenceStore(
         deletedCampaignSessions,
         deletedRateLimits,
         deletedUsageQuotas,
+      };
+    },
+    async getUserLegalAcceptance(uid: string) {
+      const snap = await db
+        .collection('users')
+        .doc(uid)
+        .collection('private')
+        .doc('legalAcceptance')
+        .get();
+      if (!snap.exists) return null;
+      const raw = snap.data() as Record<string, unknown>;
+      if (
+        raw.uid !== uid ||
+        typeof raw.termsVersion !== 'string' ||
+        typeof raw.privacyVersion !== 'string' ||
+        raw.minimumAge !== MINIMUM_AGE_REQUIREMENT ||
+        raw.ageConfirmed !== true ||
+        raw.termsAccepted !== true ||
+        typeof raw.acceptedAt !== 'string'
+      ) {
+        return null;
+      }
+      const updatedAtRaw = raw.updatedAt as { toDate?: () => Date } | string | undefined;
+      const updatedAt =
+        typeof updatedAtRaw === 'string'
+          ? updatedAtRaw
+          : updatedAtRaw && typeof updatedAtRaw.toDate === 'function'
+            ? updatedAtRaw.toDate().toISOString()
+            : raw.acceptedAt;
+      return {
+        uid,
+        termsVersion: raw.termsVersion,
+        privacyVersion: raw.privacyVersion,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        ageConfirmed: true,
+        termsAccepted: true,
+        acceptedAt: raw.acceptedAt,
+        updatedAt,
+      };
+    },
+    async saveUserLegalAcceptance(record: UserLegalAcceptanceRecord) {
+      const ref = db
+        .collection('users')
+        .doc(record.uid)
+        .collection('private')
+        .doc('legalAcceptance');
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const existingCreatedAt = snap.exists ? snap.data()?.createdAt : undefined;
+        txSetSafe(tx, ref, {
+          uid: record.uid,
+          termsVersion: record.termsVersion,
+          privacyVersion: record.privacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          ageConfirmed: true,
+          termsAccepted: true,
+          acceptedAt: record.acceptedAt,
+          createdAt: existingCreatedAt ?? FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      });
+      return {
+        uid: record.uid,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        ageConfirmed: true,
+        termsAccepted: true,
+        acceptedAt: record.acceptedAt,
+        updatedAt: record.updatedAt ?? record.acceptedAt,
       };
     },
     async flush() {

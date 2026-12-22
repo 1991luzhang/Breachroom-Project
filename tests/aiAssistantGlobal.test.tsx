@@ -28,7 +28,11 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
+import { seedTestUsersEligibility } from './helpers/eligibilityBackendHelper';
 
 const getFreshTokenStable = vi.fn(async () => null as string | null);
 const stableAuthState = {
@@ -237,6 +241,7 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
       quotaTutorFreeMonthly: 200,
     });
     const store = new LocalAtomicStore(config);
+    await seedTestUsersEligibility(store, ['user-a', 'user-b']);
     const { app } = await createApp({
       config,
       store,
@@ -452,6 +457,8 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
     const chatPayloads: Array<Record<string, unknown>> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
+      if (eligibilityRes) return eligibilityRes;
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/api/account/entitlements')) {
         return new Response(
@@ -544,7 +551,7 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // 1. Home page has AI Assistant trigger (no active challenge context)
     const homeTrigger = document.body.querySelector('button[data-ask-gemini-trigger="primary"]') as HTMLButtonElement;

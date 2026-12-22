@@ -13,6 +13,7 @@ import {
   SAMPLE_DYNAMIC_SELECTION_RULES,
   SAMPLE_WRONG_DYNAMIC_ANSWERS,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 // ── Shared in-memory Admin Firestore mock (for FirestoreStore parity & browser-termination tests) ──
 const adminState = vi.hoisted(() => ({
@@ -549,7 +550,7 @@ describe('Pre-Beta Consistency: Draft Revisions & Authoritative Deletion (All 10
     const { app } = await createApp({
       config,
       store: localStore,
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), localStore),
       gemini: makeGateway(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),

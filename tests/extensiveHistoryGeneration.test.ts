@@ -34,6 +34,7 @@ import {
   GenerateChallengeError,
 } from '../src/utils/dynamicChallenges';
 import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const EXTENSIVE_USERS: Record<
   string,
@@ -249,7 +250,7 @@ describe('Extensive Encounter History (0 / 90 / 300), Size Bounds, Developer Par
         const { app } = await createApp({
           ...env,
           gemini,
-          tokenVerifier: fakeVerifier,
+          tokenVerifier: wrapTokenVerifierWithTestEligibility(fakeVerifier, env.store),
           enableFrontendMiddleware: false,
         });
 
@@ -325,7 +326,7 @@ describe('Extensive Encounter History (0 / 90 / 300), Size Bounds, Developer Par
       const env = createEnv({ aiReviewMode: 'off', generationPipelineMode: 'single_pass' });
       const { app } = await createApp({
         ...env,
-        tokenVerifier: fakeVerifier,
+        tokenVerifier: wrapTokenVerifierWithTestEligibility(fakeVerifier, env.store),
         enableFrontendMiddleware: false,
       });
 
@@ -448,7 +449,7 @@ describe('Extensive Encounter History (0 / 90 / 300), Size Bounds, Developer Par
         const { app } = await createApp({
           ...env,
           gemini: failoverGemini,
-          tokenVerifier: fakeVerifier,
+          tokenVerifier: wrapTokenVerifierWithTestEligibility(fakeVerifier, env.store),
           enableFrontendMiddleware: false,
         });
 

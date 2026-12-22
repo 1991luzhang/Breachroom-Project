@@ -26,6 +26,10 @@ import {
   isTimeoutError,
   openManagedStream,
 } from './fetchWithTimeout';
+import {
+  emitEligibilityRequired,
+  isEligibilityRequiredResponse,
+} from './eligibilityTransport';
 
 const DYNAMIC_READ_TIMEOUT_MS = 15_000;
 const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
@@ -1195,6 +1199,9 @@ export async function generateDynamicChallengeStream(
           });
         }
         if (isAbortError(err)) throw err;
+      }
+      if (isEligibilityRequiredResponse(response.status, data)) {
+        emitEligibilityRequired(data);
       }
       throw new GenerateChallengeError(
         data.error ||

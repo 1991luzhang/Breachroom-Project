@@ -12,7 +12,10 @@ import App from '../src/App';
 import { AcademyChallengeWorkspace } from '../src/components/AcademyChallengeWorkspace';
 import { AcademyHubView } from '../src/components/AcademyHubView';
 import { buildAcademyCatalogResponse, getAcademyChallengeById } from '../server/academy';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 const authMockState = vi.hoisted(() => ({
   user: null as {
@@ -102,7 +105,9 @@ describe('Training Academy & Three-Mode UI Flows', () => {
   it('renders all 3 distinct gameplay modes on the Home screen and enters Training Academy cleanly', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
+        if (eligibilityRes) return eligibilityRes;
         const url = String(input);
         if (url.includes('/api/academy/catalog')) {
           return { ok: true, json: async () => FULL_CATALOG };
@@ -126,7 +131,7 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     );
 
     render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     expect(screen.getByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();

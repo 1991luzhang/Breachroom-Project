@@ -15,6 +15,7 @@ import {
   SAMPLE_DYNAMIC_SELECTION_RULES,
   toRawSelectionTasks,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p3-test-'));
@@ -164,7 +165,7 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
       config,
       store,
       gemini,
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
       logger,
       metrics,
       enableFrontendMiddleware: false,

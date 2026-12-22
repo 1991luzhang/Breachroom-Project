@@ -6,10 +6,12 @@ import {
 } from '../server/academy';
 import { gradeAcademySubmission } from '../server/academy/grader';
 import {
+  acceptGuestEligibilityApi,
   assertDomAndLayoutIntegrity,
   completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
+  stripMockAuthForLocalAcademyServer,
   TEST_ACCOUNT_A,
 } from './helpers/breachroomFixtures';
 
@@ -73,6 +75,8 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
     let guestUnlockedChecked = 0;
     let guestLockedChecked = 0;
 
+    const guestHeaders = await acceptGuestEligibilityApi(request);
+
     for (const summary of catalog.challenges) {
       const def = serverById.get(summary.challengeId);
       expect(def, `Server definition exists for ${summary.challengeId}`).toBeTruthy();
@@ -94,7 +98,9 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
       if (summary.orderInTopic === 1) {
         guestUnlockedChecked += 1;
 
-        const detailRes = await request.get(`/api/academy/challenges/${summary.challengeId}`);
+        const detailRes = await request.get(`/api/academy/challenges/${summary.challengeId}`, {
+          headers: guestHeaders,
+        });
         expect(detailRes.status(), `Guest detail 200 for ${summary.challengeId}`).toBe(200);
         const detail = (await detailRes.json()) as {
           challengeId: string;
@@ -113,6 +119,7 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
 
         // Progressive Hint #1 via live HTTP
         const hintRes = await request.post(`/api/academy/challenges/${summary.challengeId}/hints`, {
+          headers: guestHeaders,
           data: { hintIndex: 0 },
         });
         expect(hintRes.status()).toBe(200);
@@ -122,6 +129,7 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
 
         // Incorrect submission via live HTTP -> must score < 100 and NOT solve or leak solution
         const wrongRes = await request.post(`/api/academy/challenges/${summary.challengeId}/submit`, {
+          headers: guestHeaders,
           data: { answers: wrongAnswers },
         });
         expect(wrongRes.status()).toBe(200);
@@ -136,6 +144,7 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
 
         // Correct submission via live HTTP -> must score 100% and unlock solution
         const rightRes = await request.post(`/api/academy/challenges/${summary.challengeId}/submit`, {
+          headers: guestHeaders,
           data: { answers: correctAnswers },
         });
         expect(rightRes.status()).toBe(200);
@@ -151,7 +160,9 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
         guestLockedChecked += 1;
 
         // Live server MUST block guest access on all 90 locked Academy challenges
-        const lockedRes = await request.get(`/api/academy/challenges/${summary.challengeId}`);
+        const lockedRes = await request.get(`/api/academy/challenges/${summary.challengeId}`, {
+          headers: guestHeaders,
+        });
         expect(
           [401, 403],
           `Locked challenge ${summary.challengeId} (#${summary.orderInTopic}) must reject guests`
@@ -226,12 +237,8 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
       });
     });
 
-    // Strip mock Bearer header on Module 01 #1 requests so real local server grades deterministically
-    await page.route('**/api/academy/challenges/**', async (route) => {
-      const headers = { ...route.request().headers() };
-      delete headers.authorization;
-      await route.continue({ headers });
-    });
+    // Strip mock Bearer header on Module 01 #1 requests while retaining guest eligibility token so real local server grades deterministically
+    await stripMockAuthForLocalAcademyServer(page);
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await completeEligibilityGate(page);

@@ -24,6 +24,10 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
+import {
+  acceptGuestEligibilityInTest,
+  wrapTokenVerifierWithTestEligibility,
+} from './helpers/eligibilityBackendHelper';
 
 function makeAuthVerifier(): TokenVerifier {
   return async (token: string) => {
@@ -146,7 +150,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -268,15 +272,17 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       config,
       store,
       gemini: mockGemini,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Guest cannot generate new Dynamic challenges (401 auth_required before Gemini/quota)
     const g1 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set(guestHeaders)
       .send({ difficulty: 'Easy', forceFresh: true });
     expect(g1.status).toBe(401);
     expect(g1.body.errorCode).toBe('auth_required');
@@ -284,6 +290,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     // Guest CAN launch the predefined sample Dynamic challenge with 0 Gemini calls / 0 quota
     const sampleRes = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
+      .set(guestHeaders)
       .send({});
     expect(sampleRes.status).toBe(200);
     expect(sampleRes.body.challenge?.challengeId).toBe('00000000-0000-4000-8000-000000000001');
@@ -379,22 +386,24 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       config,
       store,
       gemini: mockGemini,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics,
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Provision guest sample session (0 Gemini calls)
     const dynGen = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
+      .set(guestHeaders)
       .send({});
     expect(dynGen.status).toBe(200);
     const dynSessionId = dynGen.body.challenge.sessionId;
 
     // 1. Technical failure before usable output refunds personal tutor quota (dailyUsed stays 0)
     shouldFailTutor = true;
-    const failedAsk = await request(app).post('/api/tutor/chat').send({
+    const failedAsk = await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'Explain stateful packet inspection.',
@@ -411,6 +420,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     // 2. Ask #1 in Academy with X-Idempotency-Key -> succeeds (dailyUsed = 1)
     const ask1 = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .set('X-Idempotency-Key', 'idem-tutor-shared-1')
       .send({
         challengeType: 'academy',
@@ -426,6 +436,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     const callsBeforeReplay = tutorCalls;
     const ask1Replay = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .set('X-Idempotency-Key', 'idem-tutor-shared-1')
       .send({
         challengeType: 'academy',
@@ -440,7 +451,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     expect((await request(app).get('/api/account/entitlements')).body.tutorQuota.dailyUsed).toBe(1);
 
     // 3. Ask #2 in Academy (dailyUsed = 2)
-    const ask2 = await request(app).post('/api/tutor/chat').send({
+    const ask2 = await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'What does an implicit deny do?',
@@ -451,7 +462,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     expect(ask2.body.tutorQuota.dailyUsed).toBe(2);
 
     // 4. Ask #3 in Dynamic Mode -> shares the same counter (dailyUsed = 3/3)
-    const ask3 = await request(app).post('/api/tutor/chat').send({
+    const ask3 = await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'dynamic',
       sessionId: dynSessionId,
       question: 'How does RPKI ROA validation work?',
@@ -462,7 +473,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     expect(ask3.body.tutorQuota.dailyUsed).toBe(3);
 
     // 5. Ask #4 in Academy -> blocked by shared daily limit (3/3)
-    const ask4 = await request(app).post('/api/tutor/chat').send({
+    const ask4 = await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'One more question?',
@@ -498,7 +509,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       config,
       store,
       gemini: mockGemini,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics,
       enableFrontendMiddleware: false,
@@ -565,15 +576,16 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       config,
       store,
       gemini: mockGemini,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics,
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Early abort (< 40 usable chars) -> refunded!
     mode = 'early_abort';
-    await request(app).post('/api/tutor/chat').send({
+    await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'Help me read ACLs.',
@@ -585,7 +597,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
 
     // Late abort (>= 40 usable chars already delivered) -> stays committed (prevents cancel-abuse)!
     mode = 'late_abort';
-    await request(app).post('/api/tutor/chat').send({
+    await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'Explain ACL shadowing.',
@@ -660,8 +672,9 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       metrics,
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
-    const res = await request(app).post('/api/tutor/chat').send({
+    const res = await request(app).post('/api/tutor/chat').set(guestHeaders).send({
       challengeType: 'academy',
       challengeId: 'fw-01',
       question: 'Why does rule order matter?',
@@ -817,11 +830,12 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       config,
       store,
       gemini: mockGemini,
-      tokenVerifier: makeAuthVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuthVerifier(), store),
       logger: new StructuredLogger(true),
       metrics,
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Even a Free user with personal tutor quota gets clean 429 app_quota when global budget is exhausted
     const tutorBlocked = await request(app)
@@ -849,20 +863,24 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     expect(ops.body.metrics.gemini.providerQuotaFailures.total).toBe(0);
 
     // Training Academy remains 100% playable even when BOTH personal & global AI quotas are exhausted!
-    const academyCatalog = await request(app).get('/api/academy/catalog');
+    const academyCatalog = await request(app).get('/api/academy/catalog').set(guestHeaders);
     expect(academyCatalog.status).toBe(200);
     expect(academyCatalog.body.challenges.length).toBeGreaterThan(0);
 
-    const academyChallenge = await request(app).get('/api/academy/challenges/fw-01');
+    const academyChallenge = await request(app)
+      .get('/api/academy/challenges/fw-01')
+      .set(guestHeaders);
     expect(academyChallenge.status).toBe(200);
 
     const academyHint = await request(app)
       .post('/api/academy/challenges/fw-01/hints')
+      .set(guestHeaders)
       .send({ hintIndex: 0 });
     expect(academyHint.status).toBe(200);
 
     const academySolution = await request(app)
       .post('/api/academy/challenges/fw-01/reveal-solution')
+      .set(guestHeaders)
       .send({});
     expect(academySolution.status).toBe(200);
   });

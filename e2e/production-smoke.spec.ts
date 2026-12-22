@@ -4,7 +4,11 @@ import {
   SIGN_UP_TO_UNLOCK_LABEL,
 } from '../shared/guestEntitlements';
 import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
-import { assertDomAndLayoutIntegrity, completeEligibilityGate } from './helpers/breachroomFixtures';
+import {
+  acceptGuestEligibilityApi,
+  assertDomAndLayoutIntegrity,
+  completeEligibilityGate,
+} from './helpers/breachroomFixtures';
 
 const SMOKE_EMAIL = process.env.BREACHROOM_TEST_EMAIL?.trim() || '';
 const SMOKE_PASSWORD = process.env.BREACHROOM_TEST_PASSWORD || '';
@@ -95,17 +99,22 @@ test.describe('Production Smoke Suite (Non-Destructive — https://breachroom.ai
     await expect(lib.getByText(GUEST_SAMPLE_CHALLENGE_METADATA.title)).toBeVisible();
 
     // 4. Direct API authorization checks (read-only / fail-closed)
+    const guestHeaders = await acceptGuestEligibilityApi(request);
+
     const lockedCampaignRes = await request.post('/api/campaign/guest/rooms/3/solution', {
+      headers: guestHeaders,
       data: { solutionProof: 'invalid' },
     });
     expect([401, 403]).toContain(lockedCampaignRes.status());
 
     const lockedDynamicGenRes = await request.post('/api/dynamic-challenges/generate', {
+      headers: guestHeaders,
       data: { difficulty: 'Easy', domain: 'Any Domain' },
     });
     expect([401, 403]).toContain(lockedDynamicGenRes.status());
 
     const sampleRes = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      headers: guestHeaders,
       data: {},
     });
     expect(sampleRes.status()).toBe(200);

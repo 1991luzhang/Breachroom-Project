@@ -26,6 +26,7 @@ import { loadServerConfig } from '../server/config';
 import type { GeminiGateway, TutorQuestionParams } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import { acceptGuestEligibilityInTest } from './helpers/eligibilityBackendHelper';
 import {
   applyAcademyHintReveal,
   applyAcademySolutionReveal,
@@ -230,9 +231,10 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // 1. Catalog endpoint
-    const catalogRes = await request(app).get('/api/academy/catalog');
+    const catalogRes = await request(app).get('/api/academy/catalog').set(guestHeaders);
     expect(catalogRes.status).toBe(200);
     expect(catalogRes.body.totalChallenges).toBe(100);
     expect(catalogRes.body.topics).toHaveLength(10);
@@ -246,7 +248,9 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
 
     // 2. Fetch single challenge public view (never leaks answers, hints, or grading rules)
     const sample = getAcademyChallengeById('fw-01')!;
-    const chalRes = await request(app).get(`/api/academy/challenges/${sample.challengeId}`);
+    const chalRes = await request(app)
+      .get(`/api/academy/challenges/${sample.challengeId}`)
+      .set(guestHeaders);
     expect(chalRes.status).toBe(200);
     expect(chalRes.body.challengeId).toBe(sample.challengeId);
     expect(chalRes.body.hintsTotal).toBe(3);
@@ -261,14 +265,15 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(chalJson).not.toContain(sample.solution.rootCause);
 
     // Invalid IDs return 400 / 404
-    const badRes = await request(app).get('/api/academy/challenges/invalid_id!');
+    const badRes = await request(app).get('/api/academy/challenges/invalid_id!').set(guestHeaders);
     expect(badRes.status).toBe(400);
-    const notFoundRes = await request(app).get('/api/academy/challenges/unknown-99');
+    const notFoundRes = await request(app).get('/api/academy/challenges/unknown-99').set(guestHeaders);
     expect(notFoundRes.status).toBe(404);
 
     // 3. Progressive hints endpoint
     const hint0Res = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/hints`)
+      .set(guestHeaders)
       .send({ hintIndex: 0 });
     expect(hint0Res.status).toBe(200);
     expect(hint0Res.body.hintIndex).toBe(0);
@@ -276,12 +281,14 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
 
     const hintBadRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/hints`)
+      .set(guestHeaders)
       .send({ hintIndex: 5 });
     expect(hintBadRes.status).toBe(400);
 
     // 4. Submit empty / failing submission -> 0%, no solution breakdown leaked
     const failSubmitRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/submit`)
+      .set(guestHeaders)
       .send({ answers: {} });
     expect(failSubmitRes.status).toBe(200);
     expect(failSubmitRes.body.correct).toBe(false);
@@ -291,6 +298,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     // 5. Submit canonical solve -> 100%, returns solutionBreakdown with per-option explanations
     const passSubmitRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/submit`)
+      .set(guestHeaders)
       .send({ answers: sample.solution.canonicalAnswersByField });
     expect(passSubmitRes.status).toBe(200);
     expect(passSubmitRes.body.correct).toBe(true);
@@ -307,6 +315,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     // 6. Voluntary reveal-solution endpoint also includes optionExplanationsByField
     const revealRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/reveal-solution`)
+      .set(guestHeaders)
       .send({});
     expect(revealRes.status).toBe(200);
     expect(revealRes.body.solutionBreakdown.canonicalAnswersByField).toEqual(
@@ -321,6 +330,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     // 7. Ask Gemini Tutor with challengeType='academy' (active_learning vs post_completion)
     const activeTutorRes = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .send({
         challengeType: 'academy',
         challengeId: sample.challengeId,
@@ -335,6 +345,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
 
     const debriefTutorRes = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .send({
         challengeType: 'academy',
         challengeId: sample.challengeId,
@@ -567,14 +578,15 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Read endpoints succeed up to burst limit (2), then return 429 with Retry-After
-    const r1 = await request(app).get('/api/academy/catalog');
+    const r1 = await request(app).get('/api/academy/catalog').set(guestHeaders);
     expect(r1.status).toBe(200);
-    const r2 = await request(app).get('/api/academy/challenges/aaa-01');
+    const r2 = await request(app).get('/api/academy/challenges/aaa-01').set(guestHeaders);
     expect(r2.status).toBe(200);
     expect(r2.body.mitreTechniques).toBeUndefined();
-    const r3 = await request(app).get('/api/academy/challenges/aaa-02');
+    const r3 = await request(app).get('/api/academy/challenges/aaa-02').set(guestHeaders);
     expect(r3.status).toBe(429);
     expect(Number(r3.headers['retry-after'])).toBeGreaterThanOrEqual(1);
 
@@ -582,15 +594,18 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     const sample = getAcademyChallengeById('aaa-01')!;
     const a1 = await request(app)
       .post('/api/academy/challenges/aaa-01/hints')
+      .set(guestHeaders)
       .send({ hintIndex: 0 });
     expect(a1.status).toBe(200);
     const a2 = await request(app)
       .post('/api/academy/challenges/aaa-01/submit')
+      .set(guestHeaders)
       .send({ answers: sample.solution.canonicalAnswersByField });
     expect(a2.status).toBe(200);
     expect(a2.body.correct).toBe(true);
     const a3 = await request(app)
       .post('/api/academy/challenges/aaa-01/reveal-solution')
+      .set(guestHeaders)
       .send({});
     expect(a3.status).toBe(429);
     expect(Number(a3.headers['retry-after'])).toBeGreaterThanOrEqual(1);

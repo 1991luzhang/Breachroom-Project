@@ -7,7 +7,10 @@ import App from '../src/App';
 import { GlobalFooter } from '../src/components/GlobalFooter';
 import { TermsOfServiceView } from '../src/components/TermsOfServiceView';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 let mockUser: User | null = null;
 
@@ -37,6 +40,8 @@ vi.mock('../src/utils/firestoreSync', () => ({
   loadTutorThreadFromFirestore: vi.fn(async () => null),
   saveTutorMessageToFirestore: vi.fn(async () => {}),
   deleteTutorThreadFromFirestore: vi.fn(async () => {}),
+  loadLegalAcceptanceFromFirestore: vi.fn(async () => null),
+  saveLegalAcceptanceToFirestore: vi.fn(async () => {}),
 }));
 
 describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', () => {
@@ -51,7 +56,9 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
     vi.stubGlobal('scrollTo', vi.fn());
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
+        if (eligibilityRes) return eligibilityRes;
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return {
@@ -188,7 +195,7 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
@@ -224,7 +231,7 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Account profile: DefenderTwo/i })).toBeTruthy();
@@ -269,7 +276,7 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
     expect(backSpy).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/');
     expect(screen.getByTestId('eligibility-gate-screen')).toBeTruthy();
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
     scrollSpy.mockRestore();
@@ -287,7 +294,7 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Navigate Home -> Campaign -> Room 01
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
@@ -335,7 +342,7 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Home -> Campaign -> Room 01
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));

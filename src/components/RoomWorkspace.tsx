@@ -2280,6 +2280,7 @@ export function RoomWorkspace({
       attemptsRemaining,
       maxAttempts: MAX_ROOM_ATTEMPTS,
       isReplay: isReplayMode,
+      getAuthToken: user ? () => getFreshTokenRef.current() : undefined,
     };
 
     switch (room.id) {

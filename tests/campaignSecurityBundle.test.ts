@@ -14,6 +14,10 @@ import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
 import { ROOMS } from '../src/data/levels';
+import {
+  acceptGuestEligibilityInTest,
+  wrapTokenVerifierWithTestEligibility,
+} from './helpers/eligibilityBackendHelper';
 
 const ROOM1_CORRECT_SOLUTION = {
   verdicts: {
@@ -124,7 +128,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
       gemini: makeFakeGemini(),
       logger: new StructuredLogger(false),
       metrics: new MetricsRegistry(),
-      tokenVerifier: makeTestAuth(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeTestAuth(), store),
       enableFrontendMiddleware: false,
     });
     return { app, store };
@@ -285,18 +289,21 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
     // Room 2 MD5 lookup endpoint resolves only the two target hashes
     const lookupHit1 = await request(app)
       .post('/api/campaign/rooms/2/lookup')
+      .set('Authorization', 'Bearer sec-signed-in-b')
       .send({ digest: '5f4dcc3b5aa765d61d8327deb882cf99' });
     expect(lookupHit1.status).toBe(200);
     expect(lookupHit1.body.plaintext).toBe('password');
 
     const lookupHit2 = await request(app)
       .post('/api/campaign/rooms/2/lookup')
+      .set('Authorization', 'Bearer sec-signed-in-b')
       .send({ digest: 'e10adc3949ba59abbe56e057f20f883e' });
     expect(lookupHit2.status).toBe(200);
     expect(lookupHit2.body.plaintext).toBe('123456');
 
     const lookupMiss = await request(app)
       .post('/api/campaign/rooms/2/lookup')
+      .set('Authorization', 'Bearer sec-signed-in-b')
       .send({ digest: '00000000000000000000000000000000' });
     expect(lookupMiss.status).toBe(200);
     expect(lookupMiss.body.plaintext).toBeNull();
@@ -338,6 +345,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
 
   it('restricts guests to Rooms 1–2, enforces attempt cap & HMAC solution proofs, and prevents forged AI tutor unlocks', async () => {
     const { app } = await buildTestApp();
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
     const guestSession = 'guest-sec-session-001';
 
     // Guests are strictly blocked from Rooms 3–10 on all guest endpoints
@@ -346,6 +354,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
         (
           await request(app)
             .post(`/api/campaign/guest/rooms/${lockedRoomId}/hints`)
+            .set(guestHeaders)
             .set('X-Guest-Session', guestSession)
             .send({})
         ).status
@@ -354,6 +363,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
         (
           await request(app)
             .post(`/api/campaign/guest/rooms/${lockedRoomId}/verify`)
+            .set(guestHeaders)
             .set('X-Guest-Session', guestSession)
             .send({ solution: {} })
         ).status
@@ -362,6 +372,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
         (
           await request(app)
             .post(`/api/campaign/guest/rooms/${lockedRoomId}/forfeit`)
+            .set(guestHeaders)
             .set('X-Guest-Session', guestSession)
             .send({})
         ).status
@@ -370,6 +381,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
         (
           await request(app)
             .post(`/api/campaign/guest/rooms/${lockedRoomId}/solution`)
+            .set(guestHeaders)
             .set('X-Guest-Session', guestSession)
             .send({})
         ).status
@@ -378,12 +390,13 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
 
     // Missing or forged proofs rejected on POST /api/campaign/guest/rooms/1/solution
     expect(
-      (await request(app).post('/api/campaign/guest/rooms/1/solution').send({})).status
+      (await request(app).post('/api/campaign/guest/rooms/1/solution').set(guestHeaders).send({})).status
     ).toBe(403);
     expect(
       (
         await request(app)
           .post('/api/campaign/guest/rooms/1/solution')
+          .set(guestHeaders)
           .set('X-Guest-Session', guestSession)
           .send({ solutionProof: 'brc1.solved.forgedsig' })
       ).status
@@ -393,6 +406,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const res = await request(app)
         .post('/api/campaign/guest/rooms/1/verify')
+        .set(guestHeaders)
         .set('X-Guest-Session', guestSession)
         .send({ solution: ROOM1_WRONG_SOLUTION });
       expect(res.status).toBe(422);
@@ -405,6 +419,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
     // Forged proof to /api/tutor/chat stays in active_learning mode
     const forgedTutor = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .set('X-Guest-Session', guestSession)
       .send({
         challengeType: 'campaign',
@@ -423,6 +438,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
     // Attempt 3 exhaustion reveals solutionAnalysis + valid HMAC solutionProof
     const thirdRes = await request(app)
       .post('/api/campaign/guest/rooms/1/verify')
+      .set(guestHeaders)
       .set('X-Guest-Session', guestSession)
       .send({ solution: ROOM1_WRONG_SOLUTION });
     expect(thirdRes.status).toBe(422);
@@ -436,6 +452,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
     // Valid server proof unlocks /guest/rooms/1/solution (even from a fresh guest session) and tutor post_completion debrief
     const solRes = await request(app)
       .post('/api/campaign/guest/rooms/1/solution')
+      .set(guestHeaders)
       .set('X-Guest-Session', 'guest-sec-session-proof-check')
       .send({ solutionProof: validProof });
     expect(solRes.status).toBe(200);
@@ -445,6 +462,7 @@ describe('Campaign Mode Answer Leakage & Authorization Security Suite', () => {
 
     const unlockedTutor = await request(app)
       .post('/api/tutor/chat')
+      .set(guestHeaders)
       .set('X-Guest-Session', guestSession)
       .send({
         challengeType: 'campaign',

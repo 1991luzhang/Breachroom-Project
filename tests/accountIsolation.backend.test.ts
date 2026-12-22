@@ -10,6 +10,7 @@ import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
 import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-iso-test-'));
@@ -132,7 +133,7 @@ describe('Backend Multi-Account Data Isolation, Guest Claims & Operator Remediat
       config,
       store,
       gemini: makeFakeGemini(),
-      tokenVerifier: makeMultiUserVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeMultiUserVerifier(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
     });

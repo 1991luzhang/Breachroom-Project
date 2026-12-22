@@ -45,6 +45,7 @@ import {
   SAMPLE_DYNAMIC_SELECTION_RULES,
   withSelectionTasks,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 // ---------------------------------------------------------------------------
 // Browser Firebase Client Mocks (isolated to src/utils/firestoreSync tests)
@@ -1100,7 +1101,7 @@ describe('Permanent Removal of Legacy Free-Text Dynamic Challenges', () => {
       config,
       store,
       gemini,
-      tokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(tokenVerifier, store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,

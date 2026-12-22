@@ -11,6 +11,7 @@ import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
 import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-dev-ent-test-'));
@@ -185,7 +186,7 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
       config,
       store,
       gemini,
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -438,11 +439,12 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
       rateLimitGenPerMin: 20,
     });
     expect(unsetConfig.developerEmails).toEqual([]);
+    const unsetStore = new LocalAtomicStore(unsetConfig);
     const unsetAppRes = await createApp({
       config: unsetConfig,
-      store: new LocalAtomicStore(unsetConfig),
+      store: unsetStore,
       gemini: makeFakeGemini(),
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), unsetStore),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -484,11 +486,12 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
       quotaFreeDaily: 1,
     });
     expect(emptyConfig.developerEmails).toEqual([]);
+    const emptyStore = new LocalAtomicStore(emptyConfig);
     const emptyAppRes = await createApp({
       config: emptyConfig,
-      store: new LocalAtomicStore(emptyConfig),
+      store: emptyStore,
       gemini: makeFakeGemini(),
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), emptyStore),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -629,11 +632,12 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
     expect(config.developerEmails).toEqual([]);
 
     const gemini = makeFakeGemini(250);
+    const store = new LocalAtomicStore(config);
     const { app } = await createApp({
       config,
-      store: new LocalAtomicStore(config),
+      store,
       gemini,
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,

@@ -9,6 +9,10 @@ import {
   isTimeoutError,
   openManagedStream,
 } from './fetchWithTimeout';
+import {
+  emitEligibilityRequired,
+  isEligibilityRequiredResponse,
+} from './eligibilityTransport';
 import { getGuestCampaignClientId } from './storage';
 
 export type TutorQuotaInfo = TutorQuotaSummary;
@@ -222,6 +226,9 @@ export async function streamTutorQuestion(
           });
         }
         if (isAbortError(err)) throw err;
+      }
+      if (isEligibilityRequiredResponse(res.status, errData)) {
+        emitEligibilityRequired(errData);
       }
       throw new TutorClientError(
         errData.error || 'AI Assistant is temporarily unavailable. Please try again.',

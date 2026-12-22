@@ -10,6 +10,7 @@ import { loadServerConfig } from '../../server/config';
 import type { GeminiGateway } from '../../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../../server/logger';
 import { LocalAtomicStore } from '../../server/store';
+import { wrapTokenVerifierWithTestEligibility } from '../helpers/eligibilityBackendHelper';
 import {
   fetchJsonWithTimeout,
   fetchTextWithTimeout,
@@ -333,12 +334,17 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
     });
     const store = new LocalAtomicStore(config);
     const gateway = options.gateway ?? makeFakeGateway();
-    const tokenVerifier = vi.fn(async (token: string) => ({
-      uid: `uid-${token}`,
-      email: `${token}@example.com`,
-      emailVerified: true,
-      name: `User ${token}`,
-    }));
+    const tokenVerifier = vi.fn(
+      wrapTokenVerifierWithTestEligibility(
+        async (token: string) => ({
+          uid: `uid-${token}`,
+          email: `${token}@example.com`,
+          emailVerified: true,
+          name: `User ${token}`,
+        }),
+        store
+      )
+    );
     const { app } = await createApp({
       config,
       store,

@@ -1,3 +1,10 @@
+import {
+  emitEligibilityRequired,
+  getGuestEligibilityHeaders,
+  isEligibilityRequiredResponse,
+  type EligibilityRequiredPayload,
+} from './eligibilityTransport';
+
 export class TimeoutError extends Error {
   public readonly timeoutMs: number;
   public readonly phase: 'headers' | 'body' | 'stream_inactivity' | 'stream_total';
@@ -101,6 +108,81 @@ function createManagedTimeoutController(
   };
 }
 
+function isSameOriginApiRequest(input: RequestInfo | URL): boolean {
+  const rawUrl =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.href
+        : typeof Request !== 'undefined' && input instanceof Request
+          ? input.url
+          : '';
+  if (!rawUrl) return false;
+  if (rawUrl.startsWith('/api/')) return true;
+  try {
+    const parsed = new URL(
+      rawUrl,
+      typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    );
+    if (typeof window !== 'undefined' && parsed.origin !== window.location.origin) {
+      return false;
+    }
+    return parsed.pathname.startsWith('/api/');
+  } catch {
+    return false;
+  }
+}
+
+function mergeEligibilityHeaders(
+  input: RequestInfo | URL,
+  headersInit?: HeadersInit
+): HeadersInit | undefined {
+  if (!isSameOriginApiRequest(input)) {
+    return headersInit;
+  }
+  const guestHeaders = getGuestEligibilityHeaders();
+  if (Object.keys(guestHeaders).length === 0) {
+    return headersInit;
+  }
+  if (!headersInit) {
+    return guestHeaders;
+  }
+  if (typeof Headers !== 'undefined' && headersInit instanceof Headers) {
+    if (headersInit.has('authorization') || headersInit.has('x-eligibility-token')) {
+      return headersInit;
+    }
+    const cloned = new Headers(headersInit);
+    for (const [k, v] of Object.entries(guestHeaders)) {
+      cloned.set(k, v);
+    }
+    return cloned;
+  }
+  if (Array.isArray(headersInit)) {
+    const hasAuthOrToken = headersInit.some(([k]) => {
+      const lower = k.toLowerCase();
+      return lower === 'authorization' || lower === 'x-eligibility-token';
+    });
+    if (hasAuthOrToken) return headersInit;
+    return [...headersInit, ...Object.entries(guestHeaders)];
+  }
+  const entries = Object.entries(headersInit as Record<string, string>);
+  const hasAuthOrToken = entries.some(([k]) => {
+    const lower = k.toLowerCase();
+    return lower === 'authorization' || lower === 'x-eligibility-token';
+  });
+  if (hasAuthOrToken) return headersInit;
+  return {
+    ...(headersInit as Record<string, string>),
+    ...guestHeaders,
+  };
+}
+
+function notifyIfEligibilityRequired(status: number, data: unknown): void {
+  if (isEligibilityRequiredResponse(status, data)) {
+    emitEligibilityRequired(data as EligibilityRequiredPayload);
+  }
+}
+
 /**
  * Wraps `fetch()` with a bounded timeout on receiving response headers and
  * composes any caller-provided `AbortSignal`.
@@ -121,10 +203,12 @@ export async function fetchWithTimeout(
   } = init;
 
   const handle = createManagedTimeoutController(timeoutMs, externalSignal);
+  const mergedHeaders = mergeEligibilityHeaders(input, rest.headers);
 
   try {
     return await fetch(input, {
       ...rest,
+      ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
       signal: handle.signal,
     });
   } catch (err) {
@@ -155,11 +239,13 @@ export async function fetchTextWithTimeout(
   } = init;
 
   const handle = createManagedTimeoutController(timeoutMs, externalSignal);
+  const mergedHeaders = mergeEligibilityHeaders(input, rest.headers);
 
   let response: Response | null = null;
   try {
     response = await fetch(input, {
       ...rest,
+      ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
       signal: handle.signal,
     });
 
@@ -169,6 +255,13 @@ export async function fetchTextWithTimeout(
     // aborting fetch does not immediately reject res.text(), the promise settles
     // promptly and cancels the underlying stream reader.
     const text = await readResponseTextBound(response, handle.signal);
+    if (response.status === 403 && text.trim()) {
+      try {
+        notifyIfEligibilityRequired(response.status, JSON.parse(text));
+      } catch {
+        // Non-JSON 403 response body
+      }
+    }
     return { response, text };
   } catch (err) {
     if (response?.body && !response.bodyUsed && typeof response.body.cancel === 'function') {
@@ -283,11 +376,13 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
   } = init;
 
   const handle = createManagedTimeoutController(timeoutMs, externalSignal);
+  const mergedHeaders = mergeEligibilityHeaders(input, rest.headers);
 
   let response: Response | null = null;
   try {
     response = await fetch(input, {
       ...rest,
+      ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
       signal: handle.signal,
     });
 
@@ -301,6 +396,7 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
     ) {
       try {
         const parsed = (await raceWithAbort(response.json(), handle.signal)) as T;
+        notifyIfEligibilityRequired(response.status, parsed);
         return {
           response,
           data: parsed ?? null,
@@ -329,6 +425,7 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
     }
     try {
       const parsed = JSON.parse(text) as T;
+      notifyIfEligibilityRequired(response.status, parsed);
       return { response, data: parsed, rawText: text, parseError: null };
     } catch (err) {
       return {
@@ -476,10 +573,12 @@ export async function openManagedStream(
     }
   };
 
+  const mergedHeaders = mergeEligibilityHeaders(input, init.headers);
   let response: Response;
   try {
     response = await fetch(input, {
       ...init,
+      ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
       signal: controller.signal,
     });
   } catch (err) {

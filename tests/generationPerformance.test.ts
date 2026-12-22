@@ -24,6 +24,7 @@ import {
   type GenerationProgressEvent,
 } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 import {
   buildTargetedCorrectionSchema,
   classifyCorrectionImpact,
@@ -335,7 +336,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
-      tokenVerifier: perfTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(perfTokenVerifier, store),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -424,7 +425,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
-      tokenVerifier: perfTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(perfTokenVerifier, store),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -490,7 +491,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
-      tokenVerifier: perfTokenVerifier,
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(perfTokenVerifier, store),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });

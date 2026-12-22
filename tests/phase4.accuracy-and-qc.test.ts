@@ -16,6 +16,7 @@ import {
 } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
 import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p4-test-'));
@@ -691,7 +692,10 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       metrics,
       store,
       gemini,
-      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(
+        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+        store
+      ),
     });
 
     const genRes = await request(app)

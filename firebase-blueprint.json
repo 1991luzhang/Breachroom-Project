@@ -618,6 +618,56 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LegalAcceptanceRecord": {
+      "title": "LegalAcceptanceRecord",
+      "description": "Server-authoritative minimal versioned terms acceptance and 18+ eligibility confirmation stored per UID under users/{userId}/private/legalAcceptance. Written exclusively by the backend (Admin SDK); owner read-only via client rules.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "termsVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "privacyVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "minimumAge": {
+          "type": "integer"
+        },
+        "ageConfirmed": {
+          "type": "boolean"
+        },
+        "termsAccepted": {
+          "type": "boolean"
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "termsVersion",
+        "privacyVersion",
+        "minimumAge",
+        "ageConfirmed",
+        "termsAccepted",
+        "acceptedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -627,7 +677,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
+      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints, and server-write-only 'legalAcceptance' for versioned terms/18+ eligibility records)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },

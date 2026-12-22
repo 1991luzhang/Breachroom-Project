@@ -22,6 +22,7 @@ import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { runDeterministicQualityChecks } from '../server/scenarioPipeline';
 import { sealScenarioRecord, unsealScenarioRecord } from '../server/sealedScenario';
 import { LocalAtomicStore, type SavedScenarioRecord } from '../server/store';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const tempDirs: string[] = [];
 
@@ -438,7 +439,7 @@ describe('Phase 2: Dynamic Challenge Selection-Based Redesign', () => {
       config,
       store,
       gemini: gateway,
-      tokenVerifier: makeAuth(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -601,7 +602,7 @@ describe('Phase 2: Dynamic Challenge Selection-Based Redesign', () => {
       config,
       store,
       gemini: legacyGateway,
-      tokenVerifier: makeAuth(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,

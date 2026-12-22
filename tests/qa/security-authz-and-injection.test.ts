@@ -12,6 +12,7 @@ import {
 } from '../../server/gemini';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../../server/scenarioQuality';
 import { LocalAtomicStore } from '../../server/store';
+import { seedTestUsersEligibility } from '../helpers/eligibilityBackendHelper';
 import { auditGradingCalibrationIndependently } from './independentRubric';
 
 const tempDirs: string[] = [];
@@ -77,6 +78,7 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       allowedOrigins: ['https://trusted-qa.example.com'],
     });
     const store = new LocalAtomicStore(config);
+    await seedTestUsersEligibility(store, Object.values(ISOLATED_TEST_TOKENS).map((u) => u.uid));
     const { app } = await createApp({
       config,
       store,
@@ -216,6 +218,7 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
   it('blocks non-destructive prompt injection attempts and scrubs accidental private expectedAnswer leaks from grader output', async () => {
     const config = loadServerConfig({ dataDir: makeTempDir('breachroom-qa-pi-') });
     const store = new LocalAtomicStore(config);
+    await seedTestUsersEligibility(store, Object.values(ISOLATED_TEST_TOKENS).map((u) => u.uid));
     const ref = DETERMINISTIC_REFERENCE_SCENARIOS.Medium;
     const { app } = await createApp({
       config,
@@ -298,6 +301,7 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       rateLimitEvalPerMin: 20,
     });
     const store = new LocalAtomicStore(config);
+    await seedTestUsersEligibility(store, Object.values(ISOLATED_TEST_TOKENS).map((u) => u.uid));
 
     let genAttempt = 0;
     let evalAttempt = 0;
@@ -388,9 +392,11 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       dataDir: makeTempDir('breachroom-qa-rl-'),
       rateLimitGenPerMin: 1,
     });
+    const rlStore = new LocalAtomicStore(tightConfig);
+    await seedTestUsersEligibility(rlStore, Object.values(ISOLATED_TEST_TOKENS).map((u) => u.uid));
     const { app: rlApp } = await createApp({
       config: tightConfig,
-      store: new LocalAtomicStore(tightConfig),
+      store: rlStore,
       gemini: makeReferenceGeminiGateway(),
       enableFrontendMiddleware: false,
       tokenVerifier: async (token) => {

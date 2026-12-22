@@ -1,26 +1,55 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  ELIGIBILITY_ERROR_CODE,
+  ELIGIBILITY_TOKEN_HEADER,
+} from '../shared/eligibility';
+import { GUEST_ELIGIBILITY_STORAGE_KEY } from '../src/utils/eligibilityTransport';
+import {
   assertDomAndLayoutIntegrity,
   installMockFirebaseAuth,
   signInViaAuthModal,
+  signOutFromHeader,
   TEST_ACCOUNT_A,
+  TEST_ACCOUNT_B,
 } from './helpers/breachroomFixtures';
 
-test.describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
+test.describe('Phase 1.5 & 1.6 — Terms Acceptance, Age Eligibility & Server Enforcement', () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      if (!window.sessionStorage.getItem('__p15_e2e_cleared__')) {
+      if (!window.sessionStorage.getItem('__p16_e2e_cleared__')) {
         window.localStorage.clear();
-        window.sessionStorage.setItem('__p15_e2e_cleared__', '1');
+        window.sessionStorage.setItem('__p16_e2e_cleared__', '1');
       }
     });
   });
 
-  test('enforces checkboxes, blocks gameplay and AI Assistant before Continue, preserves legal/support/auth/theme access and checkbox state, and resets on reload while keeping saved progress', async ({
+  test('enforces checkboxes and server-side guest gating, stores guest token in sessionStorage only across reload, and clears gate cleanly when session resets while preserving saved progress', async ({
     page,
+    request,
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // Real backend API enforcement: unaccepted guest gets 403 eligibility_required -> accepts -> 200
+    const blockedGuestApi = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      data: {},
+    });
+    expect(blockedGuestApi.status()).toBe(403);
+    const blockedJson = (await blockedGuestApi.json()) as { errorCode?: string };
+    expect(blockedJson.errorCode).toBe(ELIGIBILITY_ERROR_CODE);
+
+    const acceptApi = await request.post('/api/eligibility/accept', {
+      data: { ageConfirmed: true, termsAccepted: true },
+    });
+    expect(acceptApi.status()).toBe(200);
+    const acceptJson = (await acceptApi.json()) as { guestToken?: string };
+    expect(typeof acceptJson.guestToken).toBe('string');
+
+    const allowedGuestApi = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      headers: { [ELIGIBILITY_TOKEN_HEADER]: acceptJson.guestToken! },
+      data: {},
+    });
+    expect(allowedGuestApi.status()).toBe(200);
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
@@ -31,6 +60,11 @@ test.describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeHidden();
     await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
     await expect(page.locator('button[data-ask-gemini-trigger="primary"]')).toHaveCount(0);
+
+    // Phase 1.6 accurate session persistence wording
+    await expect(page.getByTestId('eligibility-persistence-note')).toContainText(
+      'current browser session'
+    );
 
     const ageCheckbox = page.getByRole('checkbox', {
       name: 'I confirm that I am at least 18 years old.',
@@ -102,50 +136,73 @@ test.describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
 
     await continueBtn.click();
 
-    // Temporary in-memory state only -> zero consent records in localStorage or cookies
-    const hasConsentStorage = await page.evaluate(() => {
-      const ls = Object.keys(window.localStorage).filter((k) =>
-        /consent|eligib|age_confirm|terms_accept/i.test(k)
-      );
-      return { ls, cookies: document.cookie };
-    });
-    expect(hasConsentStorage.ls).toEqual([]);
-
     // Gameplay & AI Assistant now available
-    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.locator('button[data-ask-gemini-trigger="primary"]')).toBeVisible();
 
-    // Create guest Room 01 draft note, reload -> temporary gate reappears cleanly while saved note persists once accepted
+    // Guest token is persisted in sessionStorage ONLY (zero consent records in localStorage or cookies)
+    const storageCheck = await page.evaluate((storageKey) => {
+      const lsConsent = Object.keys(window.localStorage).filter((k) =>
+        /consent|eligib|age_confirm|terms_accept/i.test(k)
+      );
+      return {
+        lsConsent,
+        sessionVal: window.sessionStorage.getItem(storageKey),
+        cookies: document.cookie,
+      };
+    }, GUEST_ELIGIBILITY_STORAGE_KEY);
+    expect(storageCheck.lsConsent).toEqual([]);
+    expect(storageCheck.sessionVal).toContain('bre1.');
+    expect(storageCheck.cookies).not.toContain('breachroom_guest_eligibility');
+
+    // Create guest Room 01 draft note, reload in SAME browser session -> stays accepted & draft preserved
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await page.getByRole('button', { name: /^Enter Room$/i }).first().click();
     const notesBox = page.locator('#campaign-room-notes-1');
     await expect(notesBox).toBeVisible();
-    await notesBox.fill('Phase 1.5 preserved draft note');
+    await notesBox.fill('Phase 1.6 preserved draft note');
     await expect(page.getByTestId('notebook-sync-status')).toHaveAttribute('data-sync-state', 'saved', {
       timeout: 10_000,
     });
 
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(gate).toHaveCount(0);
+
+    // Clearing only sessionStorage guest token simulates a fresh browser session -> re-prompts cleanly while keeping saved note
+    await page.evaluate((storageKey) => {
+      window.sessionStorage.removeItem(storageKey);
+    }, GUEST_ELIGIBILITY_STORAGE_KEY);
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(gate).toBeVisible({ timeout: 20_000 });
     await page.getByTestId('eligibility-age-checkbox').check();
     await page.getByTestId('eligibility-terms-checkbox').check();
     await page.getByTestId('eligibility-continue-btn').click();
-    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 15_000,
+    });
 
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await page.getByRole('button', { name: /^Enter Room$|^Resume$/i }).first().click();
-    await expect(page.locator('#campaign-room-notes-1')).toHaveValue('Phase 1.5 preserved draft note');
+    await expect(page.locator('#campaign-room-notes-1')).toHaveValue('Phase 1.6 preserved draft note');
 
     expect(pageErrors).toEqual([]);
   });
 
-  test('applies consistently to authenticated users allowing sign-in before acceptance and preserving existing account progress', async ({
+  test('persists UID-scoped acceptance for authenticated users, isolates accounts, bypasses returning sessions, and re-prompts on policy version bumps', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+    const authMock = await installMockFirebaseAuth(page, {
+      accounts: [TEST_ACCOUNT_A, TEST_ACCOUNT_B],
+      eligibility: { requireAccountAcceptance: true },
+    });
 
     await page.route('**/api/account/progress', async (route) => {
       await route.fulfill({
@@ -154,7 +211,7 @@ test.describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
         body: JSON.stringify({
           progress: {
             uid: TEST_ACCOUNT_A.uid,
-            callsign: 'VerifiedP15',
+            callsign: 'VerifiedP16',
             completedRooms: {
               1: {
                 roomId: 1,
@@ -197,22 +254,58 @@ test.describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     const gate = page.getByTestId('eligibility-gate-screen');
     await expect(gate).toBeVisible({ timeout: 20_000 });
 
-    // Sign in before acknowledging -> stays on eligibility gate cleanly
+    // Sign in as Account A before acknowledging -> stays on eligibility gate with persistent account wording
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await expect(gate).toBeVisible();
     await expect(page.getByTestId('eligibility-account-context')).toContainText(TEST_ACCOUNT_A.email);
+    await expect(page.getByTestId('eligibility-persistence-note')).toContainText(
+      'saved to your signed-in account'
+    );
     await expect(page.locator('button[data-ask-gemini-trigger="primary"]')).toHaveCount(0);
 
-    // Complete acknowledgement -> existing account progress and AI Assistant become accessible
+    // Complete acknowledgement -> unlocks account progress, AI Assistant, and persists to Firestore
     await page.getByTestId('eligibility-age-checkbox').check();
     await page.getByTestId('eligibility-terms-checkbox').check();
     await page.getByTestId('eligibility-continue-btn').click();
 
-    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.locator('button[data-ask-gemini-trigger="primary"]')).toBeVisible();
+    expect(authMock.getUserAcceptance(TEST_ACCOUNT_A.uid)).toBeTruthy();
 
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await expect(page.getByText(/960 pts/i)).toBeVisible();
+
+    // Returning session for Account A (reload) bypasses the gate automatically
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(gate).toHaveCount(0);
+
+    // Sign out -> Account A had no guest sessionStorage token -> gate reappears -> sign in as Account B -> Account B MUST remain gated
+    await signOutFromHeader(page);
+    await expect(gate).toBeVisible({ timeout: 15_000 });
+
+    await signInViaAuthModal(page, TEST_ACCOUNT_B);
+    await expect(gate).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('eligibility-account-context')).toContainText(TEST_ACCOUNT_B.email);
+    await expect(page.getByTestId('eligibility-age-checkbox')).not.toBeChecked();
+    await expect(page.getByTestId('eligibility-terms-checkbox')).not.toBeChecked();
+
+    // Switch back to Account A -> bypasses gate cleanly; then simulate policy version bump -> re-prompts Account A
+    await signOutFromHeader(page);
+    await signInViaAuthModal(page, TEST_ACCOUNT_A);
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    authMock.setRequiredPolicyVersions('2027-01-15-v2', '2027-01-15-v2');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(gate).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('eligibility-age-checkbox')).not.toBeChecked();
+    await expect(page.getByTestId('eligibility-terms-checkbox')).not.toBeChecked();
 
     expect(pageErrors).toEqual([]);
   });

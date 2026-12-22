@@ -14,6 +14,7 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
+import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p2-test-'));
@@ -115,7 +116,7 @@ describe('Phase 2 Security & Reliability Hardening', () => {
       config,
       store,
       gemini,
-      tokenVerifier: makeVerifier(),
+      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
       logger,
       metrics,
       enableFrontendMiddleware: false,

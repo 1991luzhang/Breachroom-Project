@@ -7,7 +7,10 @@ import App from '../src/App';
 import { GlobalFooter } from '../src/components/GlobalFooter';
 import { PrivacyPolicyView } from '../src/components/PrivacyPolicyView';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 let mockUser: User | null = null;
 
@@ -37,6 +40,8 @@ vi.mock('../src/utils/firestoreSync', () => ({
   loadTutorThreadFromFirestore: vi.fn(async () => null),
   saveTutorMessageToFirestore: vi.fn(async () => {}),
   deleteTutorThreadFromFirestore: vi.fn(async () => {}),
+  loadLegalAcceptanceFromFirestore: vi.fn(async () => null),
+  saveLegalAcceptanceToFirestore: vi.fn(async () => {}),
 }));
 
 describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => {
@@ -51,7 +56,9 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     vi.stubGlobal('scrollTo', vi.fn());
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
+        if (eligibilityRes) return eligibilityRes;
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return {
@@ -164,7 +171,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
@@ -202,7 +209,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
@@ -229,7 +236,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -272,7 +279,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -328,7 +335,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -400,7 +407,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     expect(backSpy).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/');
     expect(screen.getByTestId('eligibility-gate-screen')).toBeTruthy();
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
     backSpy.mockRestore();

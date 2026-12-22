@@ -9,6 +9,10 @@ import { CAMPAIGN_ROOM_SPECS } from '../../server/campaignSpecs';
 import { loadServerConfig } from '../../server/config';
 import type { FeedbackMailer } from '../../server/feedback';
 import { LocalAtomicStore } from '../../server/store';
+import {
+  acceptGuestEligibilityInTest,
+  seedTestUsersEligibility,
+} from '../helpers/eligibilityBackendHelper';
 
 const ALL_ACADEMY_CHALLENGES = getAllAcademyChallenges();
 
@@ -78,6 +82,7 @@ async function buildTestApp(options?: {
     rateLimitAcademyActionPerMin: options?.academyActionLimit ?? 500,
   });
   const store = new LocalAtomicStore(config);
+  await seedTestUsersEligibility(store, ['uid-qa-user-a', 'uid-qa-user-b', 'uid-qa-user-c']);
 
   const sentEmails: Array<{ to: string; subject: string; text: string; replyTo?: string }> = [];
   const feedbackMailer: FeedbackMailer = {
@@ -381,17 +386,22 @@ describe('Multi-Account Isolation (3 Authenticated Users + Guest), Leaderboard P
       .set('Authorization', 'Bearer token-expired');
     expect(expired.status).toBe(401);
 
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
     const huge = 'A'.repeat(120_000);
     const tooLarge = await request(app)
       .post(`/api/academy/challenges/${ALL_ACADEMY_CHALLENGES[0].challengeId}/submit`)
+      .set(guestHeaders)
       .send({ answers: { field: huge } });
     expect(tooLarge.status).toBe(413);
 
-    const badId = await request(app).get('/api/academy/challenges/..%2F..%2Fetc%2Fpasswd');
+    const badId = await request(app)
+      .get('/api/academy/challenges/..%2F..%2Fetc%2Fpasswd')
+      .set(guestHeaders);
     expect([400, 404]).toContain(badId.status);
 
     const injRes = await request(app)
       .post(`/api/academy/challenges/${ALL_ACADEMY_CHALLENGES[0].challengeId}/submit`)
+      .set(guestHeaders)
       .send({
         answers: {
           [ALL_ACADEMY_CHALLENGES[0].investigationFields[0].id]:
@@ -438,11 +448,13 @@ describe('Seeded Randomized Interaction Testing (Invariants Across Modes)', () =
     const dynamicSessionsByActor: Record<string, string[]> = { guest: [], userA: [], userB: [] };
     const actionLog: string[] = [];
 
+    const guestHeaders = await acceptGuestEligibilityInTest(app);
+
     try {
       for (let step = 0; step < 120; step++) {
         const actor = actors[Math.floor(rng() * actors.length)];
         const op = Math.floor(rng() * 8);
-        const authHeader = actor.token ? { Authorization: `Bearer ${actor.token}` } : {};
+        const authHeader = actor.token ? { Authorization: `Bearer ${actor.token}` } : guestHeaders;
 
         if (op === 0) {
           actionLog.push(`[${step}] ${actor.id}: academy_catalog`);
