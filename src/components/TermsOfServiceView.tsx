@@ -182,9 +182,8 @@ export function TermsOfServiceView({
             <p>
               <strong>Draft Pending Owner Approval:</strong> Certain formal legal provisions—such
               as operator or legal entity identification, physical notice address, effective date,
-              governing law and dispute venue, minimum age eligibility rules, and formal liability
-              caps—have not yet been finalized and remain subject to owner decision and
-              professional legal review.
+              governing law and dispute venue, and formal liability caps—have not yet been
+              finalized and remain subject to owner decision and professional legal review.
             </p>
           </section>
 
@@ -193,32 +192,61 @@ export function TermsOfServiceView({
             className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-6 scroll-mt-20"
           >
             <h2 className="text-lg sm:text-xl font-semibold font-display text-slate-900 dark:text-slate-100">
-              2. Guest Access &amp; Registered Accounts
+              2. Eligibility (18+), Guest Access &amp; Registered Accounts
             </h2>
             <p>
-              Breachroom currently supports both unauthenticated guest sessions and registered user
-              accounts:
+              Breachroom is intended only for individuals who are at least{' '}
+              <strong>18 years old</strong> and supports both unauthenticated guest sessions and
+              registered user accounts:
             </p>
             <ul className="list-disc pl-5 space-y-2">
               <li>
-                <strong>Guest Access:</strong> Visitors may explore a limited portion of the
-                platform without signing in, including Campaign Rooms 01 and 02, the first
-                challenge in each of the 10 Training Academy topics (10 of 100 challenges), and one
-                built-in sample Dynamic Challenge. Guest progress is stored locally in your browser
-                and is not synced across devices.
+                <strong>Minimum Age (18+) &amp; Mandatory Acceptance:</strong> Before accessing
+                interactive gameplay modes or AI Assistant services, both guests and signed-in
+                users must complete an in-app eligibility confirmation stating that they are at
+                least 18 years old, agreeing to these Terms of Use (Terms of Service), and
+                acknowledging the Privacy Policy. Signed-in accounts save versioned acceptance
+                persistently on the server (requiring re-acceptance if either policy version is
+                updated), while guest acceptance is verified by the server for the current browser
+                session (up to 24 hours). Personal data export and account deletion controls remain
+                accessible to signed-in users even if policy acceptance is missing or outdated.
+              </li>
+              <li>
+                <strong>Guest Access:</strong> Visitors who complete the session eligibility check
+                may explore a limited portion of the platform without signing in, including
+                Campaign Rooms 01 and 02, the first challenge in each of the 10 Training Academy
+                topics (10 of 100 challenges), one built-in sample Dynamic Challenge, and limited
+                guest AI Assistant usage subject to server quotas. Guest progress is stored locally
+                in your browser and is not synced across devices.
               </li>
               <li>
                 <strong>Registered Accounts:</strong> Creating or signing in to an account via
                 Firebase Authentication (Google Sign-In or email and password) unlocks access to
                 all Campaign rooms, the full Training Academy catalog, live Dynamic Challenge
                 generation subject to current usage quotas, saved challenge history, cloud progress
-                synchronization, Campaign Leaderboard participation, and AI Assistant features.
+                synchronization (for email-verified accounts), Campaign Leaderboard participation,
+                and AI Assistant features.
               </li>
               <li>
-                <strong>Current Feature Boundaries:</strong> Breachroom does not currently offer
-                paid subscriptions, checkout, or billing services. In addition, the application
-                does not currently implement in-app terms acceptance checkboxes, age verification
-                gates, self-service account deletion, or automated personal data export.
+                <strong>Account Management, Data Export &amp; Account Deletion:</strong> Signed-in
+                users can manage their account display name, delete individual saved Dynamic
+                Challenges, clear AI Assistant conversations, and download a JSON copy of their
+                personal account and gameplay data using the <strong>Download My Data</strong>{' '}
+                button in the Account Profile dialog. Self-service account deletion is implemented
+                through the <strong>Delete Account</strong> control in the Account Profile dialog
+                (requiring explicit typed confirmation and recent authentication within the last 5
+                minutes), <strong>subject to production server activation</strong> (both
+                server-side Firebase Admin access and explicit enablement). Where account deletion
+                is not yet enabled in a deployment, deletion requests are safely declined without
+                modifying data and you may contact{' '}
+                <a
+                  href={`mailto:${FEEDBACK_CONTACT_EMAIL}`}
+                  className="text-sky-700 dark:text-sky-400 hover:underline font-medium"
+                >
+                  {FEEDBACK_CONTACT_EMAIL}
+                </a>{' '}
+                for manual assistance. Breachroom does not currently offer paid subscriptions,
+                checkout, or billing services.
               </li>
             </ul>
           </section>
@@ -233,12 +261,15 @@ export function TermsOfServiceView({
             <p>If you create or sign in to a Breachroom account, you are expected to:</p>
             <ul className="list-disc pl-5 space-y-2">
               <li>
-                Provide accurate authentication credentials and keep your password, sign-in
-                provider account, and signed-in devices secure.
+                Meet the minimum eligibility age of 18 years old and provide accurate
+                authentication credentials while keeping your password, sign-in provider account,
+                and signed-in devices secure.
               </li>
               <li>
                 Avoid sharing account credentials or allowing unauthorized individuals to access
-                your account.
+                your account. Signing out automatically removes account-specific browser storage
+                caches (subject to browser storage access), and users on shared devices should also
+                clear site storage in browser settings.
               </li>
               <li>
                 Choose account display names and Campaign callsigns that do not impersonate other
@@ -311,9 +342,9 @@ export function TermsOfServiceView({
                 .
               </li>
               <li>
-                Circumvent or bypass usage quotas, rate limits, guest access boundaries,
-                authentication checks, or scoring logic—including by creating multiple accounts to
-                evade limits.
+                Circumvent or bypass eligibility confirmations, usage quotas, rate limits, guest
+                access boundaries, authentication checks, or scoring logic—including by creating
+                multiple accounts to evade limits.
               </li>
               <li>
                 Cheat, automate challenge solving, scrape challenge content in bulk, or manipulate
@@ -384,9 +415,13 @@ export function TermsOfServiceView({
                 independent verification.
               </li>
               <li>
-                <strong>Responsible Input:</strong> Do not paste real credentials, private keys,
-                personal information, or confidential organizational incident data into AI prompts,
-                investigation notes, or answer drafts.
+                <strong>Responsible Input &amp; External Processing:</strong> Although investigation
+                notes and answer drafts are never automatically transmitted to Google Gemini, any
+                text you enter directly into AI Assistant messages is sent to Google Gemini. Do not
+                paste real credentials, private keys, personal information, or confidential
+                organizational incident data into AI prompts, investigation notes, or answer
+                drafts. Breachroom does not promise zero Gemini data retention or guaranteed
+                confidentiality for AI inputs or outputs.
               </li>
             </ul>
           </section>
@@ -409,8 +444,9 @@ export function TermsOfServiceView({
                 <strong>Your Content (Proposed Term):</strong> As between you and Breachroom, you
                 retain ownership of original notes and text you write. To operate the service, you
                 grant Breachroom permission to store, process, display back to you, and—when you
-                invoke AI features—transmit relevant challenge context to Google Gemini as
-                described in the Privacy Policy.
+                invoke AI features—transmit your AI Assistant messages and relevant fictional
+                challenge context (excluding investigation notes and answer drafts) to Google Gemini
+                as described in the Privacy Policy.
               </li>
               <li>
                 <strong>Feedback &amp; Suggestions (Proposed Term):</strong> If you submit bug
@@ -453,8 +489,8 @@ export function TermsOfServiceView({
             <p>
               Signed-in accounts that complete Campaign rooms may appear on the public Campaign
               Leaderboard under their chosen callsign along with completion metrics and scores. You
-              can hide your entry from the public leaderboard at any time using the existing
-              leaderboard visibility control inside Campaign Mode.
+              can withdraw your entry from the public leaderboard at any time using the removal
+              control on the Leaderboard page.
             </p>
             <p>
               Fair play is required for leaderboard participation. Submitting artificially inflated
@@ -500,9 +536,11 @@ export function TermsOfServiceView({
               cheating, or other abuse.
             </p>
             <p>
-              Please note that this section describes proposed policy rights rather than a claim
-              that automated moderation workflows or self-service account lifecycle tools are
-              currently implemented in the application.
+              Please note that this section describes proposed operator enforcement rights rather
+              than a claim that automated moderation or administrator-initiated account suspension
+              workflows are currently implemented in the application. User-initiated personal data
+              export and account deletion controls (subject to production server activation) are
+              described in Section 2 and the Privacy Policy.
             </p>
           </section>
 

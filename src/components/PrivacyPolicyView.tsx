@@ -172,10 +172,12 @@ export function PrivacyPolicyView({
             </h2>
             <p>
               You may browse Breachroom and access limited preview content as a guest without
-              signing in (including Campaign Room 01, selected free Training Academy challenges,
-              and a curated Dynamic Challenge sample). Creating an account unlocks full Campaign
-              rooms, all Training Academy challenges, Dynamic Challenge generation and saving,
-              cloud progress synchronization, and verified leaderboard participation.
+              signing in (including Campaign Rooms 01 and 02, the first challenge in each of the 10
+              Training Academy topics—10 of 100 challenges—and one built-in sample Dynamic
+              Challenge, plus limited guest AI Assistant usage subject to server quotas). Creating
+              an account unlocks all Campaign rooms, all Training Academy challenges, Dynamic
+              Challenge generation and saving, cloud progress synchronization, and verified
+              leaderboard participation.
             </p>
             <p>
               Authentication is provided through <strong>Firebase Authentication</strong>. Breachroom
@@ -197,10 +199,36 @@ export function PrivacyPolicyView({
               When signed in, your account email address, display name, display-name source, and
               guest-migration status are stored in your private user record in Cloud Firestore
               (<code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/private/info</code>).
-              Breachroom does not currently collect dates of birth or government identification
-              documents, and does not currently enforce an in-app age verification or policy
-              consent gate.
             </p>
+            <p>
+              <strong>Mandatory 18+ Eligibility &amp; Versioned Policy Acceptance:</strong> Before
+              accessing interactive gameplay modes or AI Assistant services, both guests and
+              signed-in users must complete an in-app eligibility check confirming that they are at
+              least <strong>18 years old</strong>, accepting the Terms of Use, and acknowledging
+              this Privacy Policy. Breachroom relies on self-confirmation and does not collect dates
+              of birth or government identification documents.
+            </p>
+            <ul className="list-disc pl-5 space-y-1.5">
+              <li>
+                <strong>Signed-In Accounts (Persistent Acceptance):</strong> Your confirmation,
+                minimum-age flag (18), explicit Terms of Use and Privacy Policy version identifiers,
+                and acceptance timestamps are persisted server-side in Cloud Firestore
+                (<code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/private/legalAcceptance</code>,
+                written only by the backend server) or in server-local storage in preview
+                deployments. No IP address, user-agent, or date of birth is stored in this record.
+                If either policy version is updated, re-confirmation is required before resuming
+                gameplay or AI features. Personal data export and account deletion endpoints remain
+                accessible even if policy acceptance is missing or outdated.
+              </li>
+              <li>
+                <strong>Guests (Browser-Session Acceptance):</strong> Guest confirmation is verified
+                by the server using an opaque server-issued token stored in browser{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">sessionStorage</code>{' '}
+                and matched against a SHA-256 hashed server record (containing no personal
+                identifying information) that expires after up to 24 hours. Ending the browser
+                session or token expiration requires re-confirmation.
+              </li>
+            </ul>
           </section>
 
           <section
@@ -298,30 +326,51 @@ export function PrivacyPolicyView({
               <li>
                 <strong>Browser Local Storage &amp; Session Storage:</strong> Breachroom stores UI
                 preferences (light/dark theme and audio mute state), guest gameplay progress and
-                drafts, and UID-scoped local caches of signed-in gameplay progress, drafts, display
-                name preferences, and AI Assistant threads in <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>.
+                drafts, a guest-migration claim ledger, and UID-scoped local caches of signed-in
+                gameplay progress, drafts, display name preferences, and AI Assistant threads in{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>.
+                For guests, the server-issued eligibility token is stored in{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">sessionStorage</code>.
                 Guest progress is kept separate from signed-in accounts and is only imported into
                 an account if you explicitly approve the guest-import prompt. Firebase
-                Authentication also stores session credentials in browser storage (such as
+                Authentication also manages its own session credentials in browser storage (such as
                 IndexedDB or <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>)
                 to keep you signed in.
               </li>
               <li>
+                <strong>Sign-Out Cleanup &amp; Limitations:</strong> When you sign out (including
+                cross-tab sign-out coordination across open browser tabs), switch accounts, or
+                complete account deletion, Breachroom activates a session write-fence to block late
+                writes, aborts active AI streams, and removes the account’s explicit UID-scoped{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>{' '}
+                cache keys while preserving separate guest progress, guest session eligibility, and
+                global UI preferences (theme and audio mute). If browser storage is inaccessible,
+                restricted by privacy settings or extensions, or throws storage errors, automatic
+                cleanup may fail partially or completely (Breachroom displays a notice when local
+                cleanup fails, and users on shared devices should also clear site storage in
+                browser settings).
+              </li>
+              <li>
                 <strong>Cloud Firestore &amp; Backend Persistence:</strong> For signed-in,
                 email-verified users, client progress, profile metadata, saved challenges, drafts,
-                and AI threads synchronize to Cloud Firestore. On the backend server, active
-                sessions, verified Campaign progress, Dynamic Challenge library records, usage
-                quotas, rate-limit counters, feedback daily counters, and leaderboard entries are
-                persisted either in Cloud Firestore (when server-side Firestore Admin persistence
-                is enabled) or in server-local JSON files in preview or single-instance
-                deployments.
+                metadata-only operational activity summaries, and AI threads synchronize to Cloud
+                Firestore. On the backend server, legal acceptance records, guest eligibility
+                hashes, active sessions, verified Campaign progress, Dynamic Challenge library
+                records, usage quotas, rate-limit counters, feedback daily counters, account
+                deletion status records, and leaderboard entries are persisted either in Cloud
+                Firestore (when server-side Firestore Admin persistence is enabled) or in
+                server-local JSON files in preview or single-instance deployments.
               </li>
               <li>
                 <strong>Data Retention:</strong> Breachroom does not currently enforce an automated
                 retention or expiration schedule for user accounts, gameplay records, saved
-                challenges, or AI Assistant conversation history. Server usage-quota records are
-                subject to periodic cleanup based on server configuration, while overall retention
-                policies remain pending owner definition.
+                challenges, or AI Assistant conversation history; formal long-term retention
+                policies remain pending owner definition. Certain operational records expire
+                automatically based on technical configuration—including guest eligibility tokens
+                (24 hours), active gameplay sessions (configured session TTLs), server usage-quota
+                records (periodic cleanup, default 35 days), and completed account-deletion
+                tombstone records (2 hours after completion, while incomplete deletion records
+                remain active until deletion completes).
               </li>
             </ul>
           </section>
@@ -345,15 +394,16 @@ export function PrivacyPolicyView({
                 compacted by the server) to Google Gemini.
               </li>
               <li>
-                <strong>Automatic Challenge Context &amp; Evidence (Excluding Notes &amp; Drafts):</strong>{' '}
+                <strong>AI Assistant Data Minimization (Notes &amp; Drafts Never Automatically Sent):</strong>{' '}
                 When an active Campaign, Training Academy, or Dynamic Challenge is open, requests to
                 the AI Assistant <strong>automatically include</strong> fictional challenge context
                 (title, domain, difficulty, briefing, objective, visible tasks, network topology
                 summary, relevant evidence artifacts, revealed hints, and recent grading feedback)
                 and any <strong>selected evidence excerpt</strong>. Your{' '}
                 <strong>investigation notes</strong> and <strong>answer drafts</strong> are{' '}
-                <strong>not automatically shared</strong> with Google Gemini unless you choose to
-                include information directly in an AI Assistant message.
+                <strong>never automatically transmitted</strong> (not automatically shared) to
+                Google Gemini unless you choose to enter information directly into an AI Assistant
+                message.
               </li>
               <li>
                 <strong>Dynamic Challenge Generation:</strong> When generating a Dynamic Challenge,
@@ -368,10 +418,10 @@ export function PrivacyPolicyView({
               display name into Gemini prompts; however, any text you manually enter into AI
               Assistant messages is transmitted to Google Gemini. Please avoid entering personal
               information, passwords, confidential company data, or real network configurations.
-              Breachroom does not make representations about whether or how long Google retains or
-              reviews Gemini API inputs or outputs; Google’s processing is governed by the
-              configured Google Gemini API billing tier and Google’s applicable terms and privacy
-              policies.
+              Breachroom does not promise zero Gemini data retention or guaranteed confidentiality
+              for data sent to the Gemini API; Google’s processing and retention are governed by
+              the configured Google Gemini API billing tier and Google’s applicable terms and
+              privacy policies.
             </p>
           </section>
 
@@ -403,25 +453,67 @@ export function PrivacyPolicyView({
             className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-6 scroll-mt-20"
           >
             <h2 className="text-lg sm:text-xl font-semibold font-display text-slate-900 dark:text-slate-100">
-              9. Existing Administrative Access
+              9. Existing Administrative Access, Privacy Restrictions &amp; Audit Logging
             </h2>
             <p>
-              Breachroom currently includes an Administrator Activity view and corresponding
-              Firestore security rules that grant verified accounts matching the configured
-              administrator email list read access to user data stored in Cloud Firestore. Under
-              the current implementation, authorized administrators can view:
+              Breachroom includes an Administrator Activity dashboard and operational server
+              endpoints restricted to verified accounts matching the configured administrator email
+              allowlist (or configured operator token for server metrics/maintenance routes).
+              Firestore security rules and dashboard queries restrict routine administrator access
+              so operational monitoring is separated from private user content:
             </p>
             <ul className="list-disc pl-5 space-y-1.5">
               <li>
-                User profile records, including account UID, callsign, display name, and email
-                address (<code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/private/info</code>).
+                <strong>Private User Content Excluded From Routine Administrator Access:</strong>{' '}
+                Administrators cannot routinely access other users’ private AI Assistant
+                conversation transcripts and message contents (
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/tutorThreads/&lt;threadId&gt;/messages</code>
+                ), private Dynamic Challenge records containing investigation notes, answer drafts,
+                or submitted answers (
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/savedChallenges</code>
+                ), private Training Academy records containing notes, answer drafts, or individual
+                attempts (
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/academyProgress</code>
+                ), or private Campaign room drafts.
               </li>
               <li>
-                Gameplay progress and records across Campaign Mode, Training Academy, and saved
-                Dynamic Challenges (including stored notes and answer drafts).
+                <strong>Support Information, Aggregate Gameplay Statistics &amp; Operational Metrics:</strong>{' '}
+                Authorized administrators can view account support metadata (account UID, callsign,
+                display name, email address in{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/private/info</code>,
+                and legal acceptance status in{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/private/legalAcceptance</code>
+                ), Campaign room completion and achievement summaries, metadata-only operational
+                activity summaries for Training Academy (
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/academyActivity</code>)
+                and Dynamic Challenges (
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">/users/&lt;uid&gt;/dynamicActivity</code>)
+                (such as challenge titles/IDs, domains, difficulties, completion statuses, scores,
+                attempt/replay counts, and timestamps—without notes, drafts, or answers), AI
+                Assistant thread metadata (challenge title, mode, and message count—without message
+                text), public leaderboard records, and aggregate server operational metrics and
+                maintenance status. Cloud project or Firebase infrastructure owners with direct
+                console or Admin SDK permissions inherently retain infrastructure-level access
+                outside normal in-app administrator views.
               </li>
               <li>
-                AI Assistant conversation threads and message contents stored in Cloud Firestore.
+                <strong>Administrator Audit Logging &amp; Security Monitoring:</strong> Privileged
+                server API requests (such as operational metrics and operator maintenance endpoints)
+                and administrator authorization failures (HTTP 401/403) are recorded as
+                server-authoritative structured JSON audit events. In-app Administrator Activity
+                dashboard views, refreshes, and user-detail inspections also report structured
+                client-reported audit events through a verified admin-only endpoint (labeled
+                separately from server-authoritative events; direct Firestore SDK/REST reads outside
+                the dashboard require Google Cloud Firestore Data Access audit logs in the cloud
+                project to be captured independently). Audit logs record keyed HMAC-SHA256{' '}
+                <strong>pseudonymized identifiers</strong> (for example,{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">adm_...</code>{' '}
+                for administrators and{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">usr_...</code>{' '}
+                for target accounts) rather than raw emails or Firebase UIDs, alongside
+                sensitive-field redaction. Pseudonymized identifiers are{' '}
+                <strong>not completely anonymous</strong>—they remain consistent keyed identifiers
+                used for security monitoring and audit correlation.
               </li>
             </ul>
           </section>
@@ -437,34 +529,44 @@ export function PrivacyPolicyView({
             <ul className="list-disc pl-5 space-y-1.5">
               <li>
                 Cryptographic verification of Firebase Authentication ID tokens on protected server
-                API endpoints.
+                API endpoints, with recent-authentication verification (within 5 minutes) required
+                for self-service account deletion requests.
               </li>
               <li>
-                Cloud Firestore security rules restricting private user documents to the matching
-                email-verified account owner (and designated administrators as noted above), and
+                Cloud Firestore security rules restricting private user content (AI Assistant
+                messages, saved Dynamic Challenge drafts/answers, and Training Academy
+                drafts/attempts) strictly to the matching email-verified account owner, enforcing
+                server-authoritative legal acceptance and active-deletion write blocks, and
                 blocking direct client access to server-only collections.
               </li>
               <li>
                 Separation of account email and display name into a dedicated private subdocument,
-                and strict UID-based scoping of browser local caches.
+                strict UID-based scoping of browser local caches, and automatic sign-out
+                write-fencing and cleanup of account-specific browser storage keys.
               </li>
               <li>
-                Per-endpoint rate limiting, AI usage quotas, and redaction of common sensitive
-                fields and credential patterns (such as emails, JWTs, Bearer tokens, and API keys)
-                in structured server logs and feedback diagnostic fields.
+                Per-endpoint rate limiting, AI usage quotas, structured administrator audit logging
+                using pseudonymized actor and target identifiers, and redaction of common sensitive
+                fields and credential patterns (such as emails, JWTs, Bearer tokens, API keys,
+                prompts, notes, and drafts) in structured server logs and feedback diagnostics.
               </li>
             </ul>
             <p>
               <strong>Current Limitations:</strong> No web application can guarantee absolute
-              security. In the current implementation, Breachroom does not automatically strip
+              security. In the current implementation: Breachroom does not automatically strip
               personal data or secrets from free-text AI Assistant messages before transmitting them
-              to Google Gemini (though investigation notes and answer drafts are not automatically
-              shared); administrators have
-              broad read access to user records and AI conversations; browser{' '}
+              to Google Gemini (though investigation notes and answer drafts are never automatically
+              transmitted) and does not promise zero Gemini retention or guaranteed confidentiality;
+              automatic browser{' '}
               <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>{' '}
-              data remains on your device until cleared; and backend token verification validates
-              token signatures and expiration without performing real-time token revocation
-              lookups.
+              cleanup on sign-out or account deletion can fail if browser storage is restricted or
+              inaccessible, and browser data remains on your device if not cleared; backend token
+              verification validates token signatures and expiration without performing real-time
+              token revocation lookups on every request (though account deletion enforces a
+              server-side write block); client-reported admin dashboard audit events do not
+              independently capture direct Firestore reads unless Google Cloud Firestore Data Access
+              audit logs are enabled; and self-service account deletion execution depends on
+              production server activation.
             </p>
           </section>
 
@@ -491,9 +593,10 @@ export function PrivacyPolicyView({
                 metadata such as IP address and user-agent headers.
               </li>
               <li>
-                <strong>Cloud Hosting Infrastructure:</strong> Hosts the web application and
-                backend server environment (specific production hosting details are subject to
-                owner confirmation).
+                <strong>Cloud Hosting &amp; Logging Infrastructure:</strong> Hosts the web
+                application, backend server environment, and structured operational/audit logs
+                (specific production hosting and log-retention details are subject to owner
+                confirmation).
               </li>
               <li>
                 <strong>Optional Email Delivery Providers (Feedback Forms):</strong> When direct
@@ -519,8 +622,43 @@ export function PrivacyPolicyView({
             <h2 className="text-lg sm:text-xl font-semibold font-display text-slate-900 dark:text-slate-100">
               12. Existing Data Management Controls &amp; Limitations
             </h2>
-            <p>Controls currently available inside Breachroom:</p>
+            <p>Controls currently implemented inside Breachroom:</p>
             <ul className="list-disc pl-5 space-y-1.5">
+              <li>
+                <strong>Personal Data Export (Download My Data):</strong> Signed-in users can
+                download a JSON copy of their account data using the{' '}
+                <strong>Download My Data</strong> button in the Account Profile dialog (also
+                available inside the Delete Account dialog). The export is strictly scoped to your
+                verified signed-in account, read-only, rate-limited, served with{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">Cache-Control: no-store</code>,
+                and excludes internal secrets, grading rubrics, canonical answers, and sealed
+                challenge blobs. It reports data coverage honestly—Training Academy progress and AI
+                Assistant conversations require server-side Firestore Admin persistence and are marked unavailable in local-storage preview deployments, and
+                browser-only storage is excluded.
+              </li>
+              <li>
+                <strong>Account Deletion (Availability Depends on Production Activation):</strong>{' '}
+                Self-service account deletion is implemented via the{' '}
+                <strong>Delete Account</strong> button in the Account Profile dialog and requires
+                explicit typed confirmation (<code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">DELETE</code>)
+                plus recent authentication within the last 5 minutes (with in-app re-authentication
+                via Google Sign-In or password if needed). Only the verified signed-in account owner
+                can delete their own account.{' '}
+                <strong>
+                  Actual availability in production depends on server deployment activation
+                </strong>{' '}
+                (requiring both server-side Firebase Admin persistence and explicit server
+                enablement, which defaults to disabled until activated by the operator). In
+                environments where deletion is not yet enabled or lacks server-side Firebase Admin
+                access, deletion requests are safely rejected without modifying any account data,
+                and you may email us below for manual assistance. When enabled and completed,
+                deletion permanently removes Firestore and server account records, gameplay
+                progress, saved challenges, AI Assistant threads and messages, legal acceptance
+                records, public leaderboard entries, usage quotas, and your Firebase Authentication
+                account, anonymizes your UID in the local guest-migration ledger, and clears
+                account-scoped browser storage (external feedback emails already sent and
+                redacted/pseudonymized server logs are not retroactively removed).
+              </li>
               <li>
                 <strong>Account Display Name:</strong> Update your display name or reset it to your
                 authentication provider’s name from the Account Profile dialog.
@@ -538,15 +676,23 @@ export function PrivacyPolicyView({
                 history from the AI Assistant panel.
               </li>
               <li>
-                <strong>Local Browser Data:</strong> Sign out at any time and clear site storage
-                through your browser settings.
+                <strong>Sign-Out &amp; Local Browser Data:</strong> Signing out automatically
+                clears your account’s explicit UID-scoped{' '}
+                <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>{' '}
+                keys (including across open tabs) while preserving guest progress and theme/mute
+                preferences. If browser storage is restricted or you use a shared device, you
+                should also clear site storage through your browser settings.
               </li>
             </ul>
             <p>
-              <strong>Features Not Currently Implemented:</strong> Breachroom does not currently
-              offer self-service account deletion, automated personal data export, AI context
-              opt-in controls, or in-app age verification and consent management. To inquire about
-              manual data assistance, please contact us using the email address below.
+              <strong>Remaining Limitations:</strong> Breachroom does not currently offer automated
+              PII scrubbing for free-text AI Assistant messages, per-field AI context opt-in
+              toggles (beyond automatic exclusion of investigation notes and answer drafts), or
+              automated long-term account data expiration schedules, and self-service account
+              deletion execution depends on production activation as described above. This draft
+              notice describes Breachroom’s technical implementation and does not make claims of
+              GDPR, CCPA, or other jurisdiction-specific regulatory compliance. For manual data
+              assistance or privacy inquiries, please contact us using the email address below.
             </p>
           </section>
 

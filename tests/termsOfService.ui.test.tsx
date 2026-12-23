@@ -150,19 +150,26 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
     expect(screen.getByRole('heading', { level: 1, name: 'Terms of Service' })).toBeTruthy();
     const text = screen.getByTestId('terms-of-service-page').textContent || '';
 
-    // Draft status & core required provisions
+    // Draft status & core required provisions (through Phase 1.14.1)
     expect(text).toContain('Draft pending owner approval');
     expect(text).toContain('educational cybersecurity and network defense training platform');
     expect(text).toContain('Simulated Training Only');
     expect(text).toContain('Clear Distinction From Real-World Authorization');
+    expect(text).toContain('Minimum Age (18+) & Mandatory Acceptance');
     expect(text).toContain('Guest Access');
     expect(text).toContain('Registered Accounts');
+    expect(text).toContain('Account Management, Data Export & Account Deletion');
+    expect(text).toContain('Download My Data');
+    expect(text).toContain('Delete Account');
+    expect(text).toContain('subject to production server activation');
     expect(text).toContain('Account Responsibilities & Security');
     expect(text).toContain('Prohibited Conduct & Misuse');
     expect(text).toContain('Campaign Mode');
     expect(text).toContain('Training Academy');
     expect(text).toContain('Dynamic Challenge Mode');
     expect(text).toContain('AI-Generated Content & Potential Inaccuracies');
+    expect(text).toContain('investigation notes and answer drafts are never automatically transmitted');
+    expect(text).toContain('does not promise zero Gemini data retention or guaranteed confidentiality');
     expect(text).toContain('User-Submitted Notes, Answers & Feedback');
     expect(text).toContain('Intellectual Property & Permitted Use of Platform Content');
     expect(text).toContain('Leaderboard Participation & Fair Play');
@@ -171,12 +178,9 @@ describe('Phase 1.2 — Terms of Service Page, Footer Link & Legal Navigation', 
     expect(text).toContain('Proposed Terms (Pending Owner Review)');
     expect(text).toContain(FEEDBACK_CONTACT_EMAIL);
 
-    // Must explicitly clarify unbuilt features are not yet implemented
+    // Billing remains unbuilt; outdated claims about missing eligibility/export/deletion must not remain
     expect(text).toContain('does not currently offer paid subscriptions');
-    expect(text).toContain('does not currently implement in-app terms acceptance checkboxes');
-    expect(text).toContain('age verification gates');
-    expect(text).toContain('self-service account deletion');
-    expect(text).toContain('automated personal data export');
+    expect(text).not.toContain('does not currently implement in-app terms acceptance checkboxes');
 
     // In-body Privacy Policy link works on normal clicks and preserves modifier clicks
     const privacyLink = screen.getByTestId('terms-privacy-policy-link');

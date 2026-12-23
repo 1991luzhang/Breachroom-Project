@@ -135,32 +135,47 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     expect(screen.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeTruthy();
     const text = screen.getByTestId('privacy-policy-page').textContent || '';
 
-    // Required factual disclosures matching current baseline implementation
+    // Required factual disclosures matching current implementation (through Phase 1.14.1)
     expect(text).toContain('Draft pending owner approval');
     expect(text).toContain('Firebase Authentication');
     expect(text).toContain('Google Sign-In');
     expect(text).toContain('Email and Password Authentication');
+    expect(text).toContain('Mandatory 18+ Eligibility & Versioned Policy Acceptance');
+    expect(text).toContain('Signed-In Accounts (Persistent Acceptance)');
+    expect(text).toContain('Guests (Browser-Session Acceptance)');
     expect(text).toContain('Account Display Name');
     expect(text).toContain('Callsign');
     expect(text).toContain('AI Assistant Conversations');
     expect(text).toContain('localStorage');
+    expect(text).toContain('sessionStorage');
+    expect(text).toContain('Sign-Out Cleanup & Limitations');
     expect(text).toContain('Cloud Firestore');
     expect(text).toContain('Google Gemini API');
     expect(text).toContain('automatically include');
     expect(text).toContain('investigation notes');
     expect(text).toContain('answer drafts');
+    expect(text).toContain('never automatically transmitted');
     expect(text).toContain('not automatically shared');
     expect(text).toContain('manually enter into AI Assistant messages');
     expect(text).toContain('selected evidence excerpt');
+    expect(text).toContain('does not promise zero Gemini data retention or guaranteed confidentiality');
     expect(text).toContain('Public Leaderboard Information & Withdrawal Controls');
-    expect(text).toContain('Existing Administrative Access');
+    expect(text).toContain('Existing Administrative Access, Privacy Restrictions & Audit Logging');
+    expect(text).toContain('Private User Content Excluded From Routine Administrator Access');
+    expect(text).toContain('Administrator Audit Logging & Security Monitoring');
+    expect(text).toContain('pseudonymized identifiers');
+    expect(text).toContain('not completely anonymous');
     expect(text).toContain('Security Measures & Limitations');
     expect(text).toContain('Third-Party Service Providers');
+    expect(text).toContain('Personal Data Export (Download My Data)');
+    expect(text).toContain('Account Deletion (Availability Depends on Production Activation)');
+    expect(text).toContain('Actual availability in production depends on server deployment activation');
+    expect(text).toContain('does not make claims of GDPR, CCPA, or other jurisdiction-specific regulatory compliance');
     expect(text).toContain(FEEDBACK_CONTACT_EMAIL);
 
-    // Must explicitly clarify unbuilt privacy controls are not yet implemented
-    expect(text).toContain('does not currently offer self-service account deletion');
-    expect(text).toContain('does not currently enforce an in-app age verification');
+    // Outdated statements claiming Phase 1.5–1.12 controls do not exist must not remain
+    expect(text).not.toContain('does not currently offer self-service account deletion');
+    expect(text).not.toContain('does not currently enforce an in-app age verification');
 
     fireEvent.click(screen.getByTestId('privacy-policy-back-btn'));
     fireEvent.click(screen.getByTestId('privacy-policy-back-btn-bottom'));
