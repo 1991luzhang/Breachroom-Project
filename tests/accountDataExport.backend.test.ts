@@ -430,6 +430,9 @@ describe('Phase 1.8 & 1.9 — Self-Service Personal Data Export (Backend & Secur
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p18-export-'));
     fixedNowMs = Date.parse('2026-12-22T14:30:00.000Z');
+    // Freeze only Date so quota/token calls using Date.now() stay synchronized with nowFn
+    // while Node/supertest socket timers remain real.
+    vi.useFakeTimers({ now: fixedNowMs, toFake: ['Date'] });
     logBuffer = [];
     logger = new StructuredLogger();
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
@@ -444,6 +447,7 @@ describe('Phase 1.8 & 1.9 — Self-Service Personal Data Export (Backend & Secur
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fakeFirestoreHolder.current = null;
