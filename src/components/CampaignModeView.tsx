@@ -15,7 +15,7 @@ import {
 } from '../../shared/guestEntitlements';
 import { useAuth } from '../contexts/AuthContext';
 import { ROOMS } from '../data/levels';
-import type { Difficulty, PlayerProgress } from '../types/game';
+import type { CloudSyncStatus, Difficulty, PlayerProgress } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from '../utils/achievements';
 import { soundFX } from '../utils/sound';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../utils/storage';
 import { scrollToPageTopImmediate } from '../utils/scrollNavigation';
 import type { CampaignRoomLaunchMode } from './RoomWorkspace';
-import { LoadingStateCard } from './workspace';
+import { CloudSyncIndicator, LoadingStateCard } from './workspace';
 
 const LeaderboardView = lazy(() =>
   import('./LeaderboardView').then((m) => ({ default: m.LeaderboardView }))
@@ -47,6 +47,10 @@ interface Props {
   onSwitchToDynamic?: () => void;
   onRequestSignIn: () => void;
   scrollResetNonce?: number;
+  cloudSyncStatus?: CloudSyncStatus;
+  cloudSyncError?: string | null;
+  cloudSyncTitle?: string;
+  onRetryCloudSync?: () => void;
 }
 
 export function CampaignModeView({
@@ -63,6 +67,10 @@ export function CampaignModeView({
   onBackHome,
   onRequestSignIn,
   scrollResetNonce = 0,
+  cloudSyncStatus = 'idle',
+  cloudSyncError,
+  cloudSyncTitle,
+  onRetryCloudSync,
 }: Props) {
   const { user } = useAuth();
   const isSignedIn = Boolean(user);
@@ -114,7 +122,7 @@ export function CampaignModeView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800/80">
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800/80">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <button
@@ -138,7 +146,16 @@ export function CampaignModeView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center sm:justify-end gap-2 shrink-0">
+          {isSignedIn && (
+            <CloudSyncIndicator
+              variant="badge"
+              status={cloudSyncStatus}
+              error={cloudSyncError}
+              title={cloudSyncTitle}
+              onRetry={onRetryCloudSync}
+            />
+          )}
           <button
             type="button"
             disabled={progressReadOnly}
@@ -156,7 +173,7 @@ export function CampaignModeView({
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      </header>
 
       <section
         aria-label="Campaign Mode Scorecard"

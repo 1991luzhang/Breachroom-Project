@@ -28,6 +28,7 @@ import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import type {
   CampaignRoomOutcome,
+  CloudSyncStatus,
   PuzzleSolvePayload,
   PuzzleVerifyResult,
   RoomCompletionRecord,
@@ -78,6 +79,7 @@ import {
 import { SolutionAndAnalysisSection } from './SolutionAndAnalysisSection';
 import {
   ChallengeBriefingAndObjective,
+  CloudSyncIndicator,
   FloatingWorkspaceActions,
   InvestigationNotebookSection,
 } from './workspace';
@@ -147,6 +149,10 @@ interface Props {
   launchMode?: CampaignRoomLaunchMode;
   progressReadOnly?: boolean;
   onRequestSignIn?: () => void;
+  cloudSyncStatus?: CloudSyncStatus;
+  cloudSyncError?: string | null;
+  cloudSyncTitle?: string;
+  onRetryCloudSync?: () => void;
 }
 
 export function RoomWorkspace({
@@ -163,6 +169,10 @@ export function RoomWorkspace({
   launchMode = 'play',
   progressReadOnly = false,
   onRequestSignIn,
+  cloudSyncStatus = 'idle',
+  cloudSyncError,
+  cloudSyncTitle,
+  onRetryCloudSync,
 }: Props) {
   const assistantActions = useAiAssistantActionsOptional();
   const isGlobalHostActive = assistantActions.isGlobalHostActive;
@@ -2553,6 +2563,37 @@ export function RoomWorkspace({
       (activeLaunchModeRef.current === 'review' || launchMode === 'review')
   );
 
+  const hasPendingLocalRoomSaveFailure =
+    campaignSaveState === 'saved_local_pending_cloud' ||
+    campaignSaveState === 'failed' ||
+    notesSyncState === 'saved_local_pending_cloud' ||
+    notesSyncState === 'failed';
+  const isRoomDraftSaving =
+    campaignSaveState === 'saving' || notesSyncState === 'saving';
+  const effectiveRoomCloudSyncStatus: CloudSyncStatus = !user
+    ? 'idle'
+    : cloudSyncStatus === 'error'
+      ? 'error'
+      : cloudSyncStatus === 'syncing' || isRoomDraftSaving
+        ? 'syncing'
+        : hasPendingLocalRoomSaveFailure
+          ? 'error'
+          : cloudSyncStatus === 'synced'
+            ? 'synced'
+            : 'idle';
+  const effectiveRoomCloudSyncError =
+    cloudSyncStatus === 'error'
+      ? cloudSyncError
+      : hasPendingLocalRoomSaveFailure
+        ? saveError || 'Unable to sync room progress to server.'
+        : null;
+  const effectiveRoomCloudSyncRetry =
+    cloudSyncStatus === 'error'
+      ? onRetryCloudSync
+      : hasPendingLocalRoomSaveFailure && !finalizedSummary && !progressReadOnly
+        ? handleSaveCampaignProgress
+        : onRetryCloudSync;
+
   return (
     <div className="space-y-5 pb-24" data-workspace-mode="campaign">
       <header
@@ -2590,6 +2631,18 @@ export function RoomWorkspace({
               </>
             )}
           </div>
+
+          {user && effectiveRoomCloudSyncStatus !== 'idle' && (
+            <div className="flex items-center gap-2 text-xs shrink-0">
+              <CloudSyncIndicator
+                status={effectiveRoomCloudSyncStatus}
+                error={effectiveRoomCloudSyncError}
+                title={effectiveRoomCloudSyncStatus === 'synced' ? cloudSyncTitle : undefined}
+                onRetry={effectiveRoomCloudSyncRetry}
+                variant="inline"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">

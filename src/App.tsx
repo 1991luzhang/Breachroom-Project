@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   LogIn,
   LogOut,
   Moon,
@@ -36,13 +37,14 @@ import type {
   CampaignRoomLaunchMode,
   RoomCompletionCallbackPayload,
 } from './components/RoomWorkspace';
-import { LoadingStateCard, StatusBanner } from './components/workspace';
+import { CloudSyncIndicator, LoadingStateCard, StatusBanner } from './components/workspace';
 import { AiAssistantProvider } from './contexts/AiAssistantContext';
 import { useAuth } from './contexts/AuthContext';
 import { useUiSettings } from './contexts/UiSettingsContext';
 import type { FeedbackContextInfo } from './utils/feedback';
 import { ROOMS } from './data/levels';
 import type {
+  CloudSyncStatus,
   Difficulty,
   DynamicSessionDraft,
   PlayerProgress,
@@ -377,6 +379,24 @@ export default function App() {
   const isCampaignUnavailable = Boolean(
     user && activeCampaignSync.status === 'error_no_cache'
   );
+  const campaignCloudSyncStatus: CloudSyncStatus = !user
+    ? 'idle'
+    : activeCampaignSync.status === 'loading'
+      ? 'syncing'
+      : activeCampaignSync.status === 'verified'
+        ? 'synced'
+        : activeCampaignSync.status === 'cached_readonly' ||
+            activeCampaignSync.status === 'error_no_cache'
+          ? 'error'
+          : 'idle';
+  const campaignCloudSyncTitle =
+    campaignCloudSyncStatus === 'synced'
+      ? 'Campaign progress synced with server'
+      : undefined;
+  const handleRetryCampaignSync = () => {
+    soundFX.click();
+    setAccountSyncNonce((n) => n + 1);
+  };
 
   const authEpochRef = useRef(0);
   const lastScopeRef = useRef<string>('guest');
@@ -2029,40 +2049,80 @@ export default function App() {
               launchMode={activeRoomLaunchMode}
               progressReadOnly={isCampaignReadOnly}
               onRequestSignIn={openSignUpModal}
+              cloudSyncStatus={campaignCloudSyncStatus}
+              cloudSyncError={activeCampaignSync.error}
+              cloudSyncTitle={campaignCloudSyncTitle}
+              onRetryCloudSync={handleRetryCampaignSync}
             />
           </Suspense>
         ) : activeView === 'campaign' && isCampaignUnavailable ? (
-          <section
-            role="alert"
-            data-testid="campaign-progress-unavailable"
-            className="max-w-xl mx-auto my-8 rounded-xl border border-rose-300 dark:border-rose-800/70 bg-white dark:bg-slate-900/80 p-6 text-center space-y-4"
-          >
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              Campaign Progress Unavailable
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              {activeCampaignSync.error || UNAVAILABLE_NO_CACHE_ERROR}
-            </p>
-            <div className="flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setAccountSyncNonce((n) => n + 1);
-                }}
-                className="px-4 py-2 text-sm font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors cursor-pointer"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToMode({ view: 'home' })}
-                className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                Back to Home
-              </button>
-            </div>
-          </section>
+          <div className="space-y-5">
+            <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800/80">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      navigateToMode({ view: 'home' }, { playSound: false });
+                    }}
+                    className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Home
+                  </button>
+                </div>
+
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                  Campaign Mode · Prove Your Skills
+                </h1>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  10 Sequential Standardized Rooms · Max 3 Attempts per Room · Untimed · Official Verified Rankings
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center sm:justify-end gap-2 shrink-0">
+                {user && (
+                  <CloudSyncIndicator
+                    variant="badge"
+                    status={campaignCloudSyncStatus}
+                    error={activeCampaignSync.error}
+                    title={campaignCloudSyncTitle}
+                    onRetry={handleRetryCampaignSync}
+                  />
+                )}
+              </div>
+            </header>
+
+            <section
+              role="alert"
+              data-testid="campaign-progress-unavailable"
+              className="max-w-xl mx-auto my-8 rounded-xl border border-rose-300 dark:border-rose-800/70 bg-white dark:bg-slate-900/80 p-6 text-center space-y-4"
+            >
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                Campaign Progress Unavailable
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {activeCampaignSync.error || UNAVAILABLE_NO_CACHE_ERROR}
+              </p>
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleRetryCampaignSync}
+                  className="px-4 py-2 text-sm font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToMode({ view: 'home' })}
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Back to Home
+                </button>
+              </div>
+            </section>
+          </div>
         ) : activeView === 'campaign' ? (
           <Suspense fallback={<LoadingStateCard title="Loading Campaign Mode..." />}>
             <CampaignModeView
@@ -2090,6 +2150,10 @@ export default function App() {
               onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onRequestSignIn={openSignUpModal}
               scrollResetNonce={navigationScrollNonce}
+              cloudSyncStatus={campaignCloudSyncStatus}
+              cloudSyncError={activeCampaignSync.error}
+              cloudSyncTitle={campaignCloudSyncTitle}
+              onRetryCloudSync={handleRetryCampaignSync}
             />
           </Suspense>
         ) : activeView === 'academy' ? (
