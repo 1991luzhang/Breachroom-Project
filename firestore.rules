@@ -63,15 +63,17 @@ service cloud.firestore {
     // Keep policy version strings synchronized with shared/eligibility.ts.
     function hasCurrentLegalAcceptance(userId) {
       let acceptancePath = /databases/$(database)/documents/users/$(userId)/private/legalAcceptance;
-      return exists(acceptancePath)
-        && get(acceptancePath).data.uid == userId
-        && get(acceptancePath).data.ageConfirmed == true
-        && get(acceptancePath).data.termsAccepted == true
-        && get(acceptancePath).data.privacyAcknowledged == true
-        && get(acceptancePath).data.minimumAge is int
-        && get(acceptancePath).data.minimumAge >= 18
-        && get(acceptancePath).data.termsVersion == '2026-12-21-v1'
-        && get(acceptancePath).data.privacyVersion == '2026-12-21-v1';
+      let acceptance = exists(acceptancePath) ? get(acceptancePath) : null;
+      return acceptance != null
+        && acceptance.data != null
+        && acceptance.data.uid == userId
+        && acceptance.data.ageConfirmed == true
+        && acceptance.data.termsAccepted == true
+        && acceptance.data.privacyAcknowledged == true
+        && acceptance.data.minimumAge is int
+        && acceptance.data.minimumAge >= 18
+        && acceptance.data.termsVersion == '2026-12-21-v1'
+        && acceptance.data.privacyVersion == '2026-12-21-v1';
     }
 
     // Phase 1.11: Server-authoritative anti-resurrection guard (written only by Admin SDK).
@@ -255,9 +257,27 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Immutable creation-only scenario fields (locked on update via affectedKeys().hasOnly)
-    function isValidSavedChallengeStaticFields(data) {
-      return data.incidentId is string
+    // Dedicated create validator combining core + static Saved Challenge fields without redundant
+    // hasAll/optional branches so savedChallenges allow create stays well under Firestore's 1,000-expression CEL limit.
+    function isValidSavedChallengeCreate(data, userId, challengeId) {
+      return challengeId.size() <= 64
+        && data.keys().hasOnly([
+          'uid', 'challengeId', 'incidentId', 'title', 'domain', 'difficulty', 'severity',
+          'environment', 'maxScore', 'source', 'status', 'solved', 'gaveUp', 'solutionUnlocked',
+          'bestScore', 'bestScorePercent', 'attemptsCount', 'maxAttempts', 'replayCount',
+          'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'completedAt',
+          'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
+          'recommendedReportSections', 'investigationFields', 'passingScorePercent', 'isLegacyFreeText',
+          'revealedHints', 'draftState', 'replayDraftState', 'latestEvaluation',
+          'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
+          'version', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.challengeId is string
+        && data.challengeId == challengeId
+        && data.incidentId is string
         && data.incidentId.size() <= 80
         && data.title is string
         && data.title.size() >= 1
@@ -273,22 +293,57 @@ service cloud.firestore {
         && data.maxScore >= 250
         && data.maxScore <= 5000
         && data.source in ['live_generated', 'offline_practice']
+        && data.status in ['unfinished', 'completed']
+        && data.solved is bool
+        && data.gaveUp is bool
+        && data.solutionUnlocked is bool
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 5000
+        && data.bestScorePercent is int
+        && data.bestScorePercent >= 0
+        && data.bestScorePercent <= 100
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 500
         && data.maxAttempts is int
         && data.maxAttempts >= 1
         && data.maxAttempts <= 10
+        && data.replayCount is int
+        && data.replayCount >= 0
+        && data.replayCount <= 500
+        && data.hintsRevealed is int
+        && data.hintsRevealed >= 0
+        && data.hintsRevealed <= 3
+        && data.favorite is bool
+        && data.hasDraft is bool
         && data.generatedAt is string
         && data.generatedAt.size() <= 64
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() <= 64
         && data.briefing is string
         && data.briefing.size() <= 16000
         && data.objective is string
         && data.objective.size() <= 4000
+        && (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 64))
+        && (!('lastSubmittedAnswer' in data) || data.lastSubmittedAnswer == null || (data.lastSubmittedAnswer is string && data.lastSubmittedAnswer.size() <= 12000))
         && (!('evidence' in data) || data.evidence == null || (data.evidence is list && data.evidence.size() <= 12 && (data.evidence.size() == 0 || data.evidence[0] is map)))
         && (!('topology' in data) || data.topology == null || data.topology is map)
         && (!('recommendedReportSections' in data) || data.recommendedReportSections == null || (data.recommendedReportSections is list && data.recommendedReportSections.size() <= 10 && (data.recommendedReportSections.size() == 0 || (data.recommendedReportSections[0] is string && data.recommendedReportSections[0].size() <= 120))))
         && (!('investigationFields' in data) || data.investigationFields == null || (data.investigationFields is list && data.investigationFields.size() <= 10 && (data.investigationFields.size() == 0 || data.investigationFields[0] is map)))
         && (!('passingScorePercent' in data) || data.passingScorePercent == null || (data.passingScorePercent is int && data.passingScorePercent >= 50 && data.passingScorePercent <= 100))
         && (!('isLegacyFreeText' in data) || data.isLegacyFreeText == null || data.isLegacyFreeText is bool)
-        && (!('version' in data) || data.version == null || (data.version is int && data.version >= 1 && data.version <= 10));
+        && (!('revealedHints' in data) || data.revealedHints == null || (data.revealedHints is list && data.revealedHints.size() <= 3 && (data.revealedHints.size() == 0 || (data.revealedHints[0] is string && data.revealedHints[0].size() <= 1000))))
+        && (!('draftState' in data) || data.draftState == null || data.draftState is map)
+        && (!('replayDraftState' in data) || data.replayDraftState == null || data.replayDraftState is map)
+        && (!('latestEvaluation' in data) || data.latestEvaluation == null || data.latestEvaluation is map)
+        && (!('solutionBreakdown' in data) || data.solutionBreakdown == null || (data.status == 'completed' && data.solutionUnlocked == true && data.solutionBreakdown is map))
+        && (!('attemptHistory' in data) || data.attemptHistory == null || (data.attemptHistory is list && data.attemptHistory.size() <= 20 && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)))
+        && (!('sealedScenario' in data) || data.sealedScenario == null || (data.sealedScenario is string && data.sealedScenario.size() <= 65536))
+        && (!('completionProof' in data) || data.completionProof == null || (data.completionProof is string && data.completionProof.size() <= 160))
+        && (!('version' in data) || data.version == null || (data.version is int && data.version >= 1 && data.version <= 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidDeletedChallenges(data, userId) {
@@ -705,14 +760,7 @@ service cloud.firestore {
           && isVerifiedOwner(userId)
           && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
-          && isValidSavedChallenge(incoming(), userId, challengeId)
-          && incoming().keys().hasAll([
-            'incidentId', 'severity', 'environment', 'maxScore', 'source', 'gaveUp',
-            'solutionUnlocked', 'bestScorePercent', 'maxAttempts', 'replayCount',
-            'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt',
-            'briefing', 'objective'
-          ])
-          && isValidSavedChallengeStaticFields(incoming())
+          && isValidSavedChallengeCreate(incoming(), userId, challengeId)
           && (!exists(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges)
             || !(challengeId in get(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges).data.deletedIds))
           && incoming().createdAt == request.time
