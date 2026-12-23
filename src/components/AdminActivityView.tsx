@@ -24,6 +24,7 @@ import {
   formatActivityTimestamp,
   formatRelativeTime,
 } from '../utils/adminActivity';
+import { reportAdminAuditEvent } from '../utils/adminAuditClient';
 import { isFirestorePermissionError } from '../utils/firebase';
 import { soundFX } from '../utils/sound';
 import { StatusBanner } from './workspace';
@@ -64,7 +65,7 @@ function statusToneClass(status: string): string {
 }
 
 export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivityViewProps) {
-  const { user, authReady } = useAuth();
+  const { user, authReady, getFreshToken } = useAuth();
   const isAdmin = isAdminUser(user);
 
   const [snapshot, setSnapshot] = useState<AdminActivitySnapshot | null>(null);
@@ -85,18 +86,50 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
   const activeRequestRef = useRef(0);
   const activeDetailRef = useRef(0);
 
-  const loadSnapshot = useCallback(async () => {
+  const resolveAuditTokenRef = useRef<() => Promise<string | null>>(async () => null);
+  resolveAuditTokenRef.current = async () => {
+    if (typeof getFreshToken === 'function') {
+      return getFreshToken(false);
+    }
+    if (user && typeof user.getIdToken === 'function') {
+      return user.getIdToken(false);
+    }
+    return null;
+  };
+
+  const loadSnapshot = useCallback(async (trigger: 'initial' | 'refresh' = 'refresh') => {
     if (!isAdmin) return;
     const reqId = ++activeRequestRef.current;
+    const startedAt = Date.now();
+    const auditEventType =
+      trigger === 'initial' ? 'admin_dashboard_viewed' : 'admin_dashboard_refreshed';
     setLoading(true);
     setError(null);
     try {
       const next = await fetchAdminActivitySnapshot();
       if (activeRequestRef.current !== reqId) return;
       setSnapshot(next);
+      void reportAdminAuditEvent(
+        {
+          eventType: auditEventType,
+          status: 'success',
+          sourceMode: next.sourceMode,
+          durationMs: Date.now() - startedAt,
+        },
+        () => resolveAuditTokenRef.current()
+      );
     } catch (err) {
       if (activeRequestRef.current !== reqId) return;
-      if (isFirestorePermissionError(err)) {
+      const isDenied = isFirestorePermissionError(err);
+      void reportAdminAuditEvent(
+        {
+          eventType: auditEventType,
+          status: isDenied ? 'access_denied' : 'failure',
+          durationMs: Date.now() - startedAt,
+        },
+        () => resolveAuditTokenRef.current()
+      );
+      if (isDenied) {
         setError(
           'Access denied by Firestore security rules. Make sure updated rules are deployed and you are signed in with the verified admin account.'
         );
@@ -126,12 +159,13 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
 
   useEffect(() => {
     if (!authReady || !isAdmin) return;
-    void loadSnapshot();
+    void loadSnapshot('initial');
   }, [authReady, isAdmin, loadSnapshot]);
 
   const openUserDetail = useCallback(async (summary: AdminUserSummary) => {
     soundFX.click();
     const reqId = ++activeDetailRef.current;
+    const startedAt = Date.now();
     setSelectedUser(summary);
     setDetail(null);
     setDetailError(null);
@@ -142,10 +176,29 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
       const loaded = await fetchAdminUserDetail(summary.uid);
       if (activeDetailRef.current !== reqId) return;
       setDetail(loaded);
+      void reportAdminAuditEvent(
+        {
+          eventType: 'admin_user_detail_viewed',
+          status: 'success',
+          targetUid: summary.uid,
+          durationMs: Date.now() - startedAt,
+        },
+        () => resolveAuditTokenRef.current()
+      );
     } catch (err) {
       if (activeDetailRef.current !== reqId) return;
+      const isDenied = isFirestorePermissionError(err);
+      void reportAdminAuditEvent(
+        {
+          eventType: 'admin_user_detail_viewed',
+          status: isDenied ? 'access_denied' : 'failure',
+          targetUid: summary.uid,
+          durationMs: Date.now() - startedAt,
+        },
+        () => resolveAuditTokenRef.current()
+      );
       setDetailError(
-        isFirestorePermissionError(err)
+        isDenied
           ? 'Permission denied while loading this user record.'
           : err instanceof Error
           ? err.message
@@ -308,7 +361,7 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
             type="button"
             onClick={() => {
               soundFX.click();
-              void loadSnapshot();
+              void loadSnapshot('refresh');
             }}
             disabled={loading}
             className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
@@ -337,7 +390,7 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
           actions={
             <button
               type="button"
-              onClick={() => void loadSnapshot()}
+              onClick={() => void loadSnapshot('refresh')}
               className="text-rose-800 dark:text-rose-200 font-semibold hover:underline shrink-0"
             >
               Retry

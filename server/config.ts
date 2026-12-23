@@ -22,6 +22,11 @@ export const APPROVED_GEMINI_MODELS = [
 
 const APPROVED_GEMINI_MODEL_SET = new Set<string>(APPROVED_GEMINI_MODELS);
 
+export const BUILTIN_ADMIN_EMAILS = [
+  '1991luzhang@gmail.com',
+  'breachroom2026@gmail.com',
+] as const;
+
 export function isApprovedGeminiModel(model: string): boolean {
   const normalized = model.trim().toLowerCase();
   if (!normalized) return false;
@@ -264,9 +269,13 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     180_000
   );
   const rawAdmins = process.env.ADMIN_EMAILS?.trim() || '';
-  const adminEmails = rawAdmins
-    ? rawAdmins.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
-    : [];
+  const adminEmails = Array.from(
+    new Set(
+      rawAdmins
+        ? rawAdmins.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+        : [...BUILTIN_ADMIN_EMAILS]
+    )
+  );
   const rawDevelopers = process.env.DEVELOPER_EMAILS?.trim() || '';
   const developerEmails = Array.from(
     new Set(
@@ -544,6 +553,17 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     ),
   };
 
+  const normalizedOverrideAdminEmails = Array.isArray(overrides?.adminEmails)
+    ? Array.from(
+        new Set(
+          overrides.adminEmails
+            .filter((e): e is string => typeof e === 'string')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      )
+    : adminEmails;
+
   const normalizedOverrideDeveloperEmails = Array.isArray(overrides?.developerEmails)
     ? Array.from(
         new Set(
@@ -569,6 +589,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     ...overrides,
     aiReviewMode: resolvedAiReviewMode,
     generationPipelineMode: resolvedPipelineMode,
+    adminEmails: normalizedOverrideAdminEmails,
     developerEmails: normalizedOverrideDeveloperEmails,
     geminiModel: defaultGeminiModel,
     geminiModelGenerate,

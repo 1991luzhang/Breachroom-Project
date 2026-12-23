@@ -117,6 +117,13 @@ import {
   validateAndSanitizeFeedbackPayload,
 } from './feedback';
 import { extractIdempotencyKey, IdempotencyStore } from './idempotency';
+import {
+  emitAdminAuditEvent,
+  isAllowlistedAdminUser,
+  pseudonymizeAuditIdentifier,
+  validateClientAdminAuditPayload,
+  type VerifiedOperatorContext,
+} from './adminAudit';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
@@ -1169,110 +1176,240 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  const authorizeOperator = async (req: Request, res: Response): Promise<boolean> => {
+  const authorizeOperator = async (
+    req: Request,
+    res: Response,
+    action: string,
+    options: { allowMetricsToken?: boolean } = {}
+  ): Promise<VerifiedOperatorContext | null> => {
+    const authStartMs = Date.now();
+    const allowMetricsToken = options.allowMetricsToken !== false;
     const bearerHeader = req.header('authorization');
     const bearerToken = bearerHeader?.match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
     const headerToken = req.header('x-metrics-token')?.trim() || '';
 
-    if (config.metricsToken) {
+    if (allowMetricsToken && config.metricsToken) {
       if (
         timingSafeTokenMatch(headerToken, config.metricsToken) ||
         timingSafeTokenMatch(bearerToken, config.metricsToken)
       ) {
-        return true;
+        return {
+          actorId: 'op_metrics_token',
+          actorType: 'operator_token',
+          authMethod: 'metrics_token',
+          uid: null,
+        };
       }
     }
 
     if (!bearerToken) {
+      emitAdminAuditEvent(logger, {
+        event: 'admin_auth_denied',
+        auditSource: 'server_authoritative',
+        action,
+        outcome: 'access_denied',
+        actorId: 'anonymous',
+        actorType: 'unauthenticated',
+        authMethod: 'none',
+        req,
+        httpStatus: 401,
+        durationMs: Date.now() - authStartMs,
+        reason:
+          !allowMetricsToken && headerToken
+            ? 'metrics_token_not_allowed'
+            : 'missing_credentials',
+      });
       res.status(401).json({ error: 'Authentication required to access operator controls.' });
-      return false;
+      return null;
     }
+
+    if (bearerToken.length > 4096) {
+      emitAdminAuditEvent(logger, {
+        event: 'admin_auth_denied',
+        auditSource: 'server_authoritative',
+        action,
+        outcome: 'access_denied',
+        actorId: 'anonymous',
+        actorType: 'unauthenticated',
+        authMethod: 'invalid_token',
+        req,
+        httpStatus: 401,
+        durationMs: Date.now() - authStartMs,
+        reason: 'invalid_token',
+      });
+      res.status(401).json({ error: 'Authentication token is invalid or expired.' });
+      return null;
+    }
+
     let user;
     try {
       user = await tokenVerifier(bearerToken);
     } catch {
+      emitAdminAuditEvent(logger, {
+        event: 'admin_auth_denied',
+        auditSource: 'server_authoritative',
+        action,
+        outcome: 'access_denied',
+        actorId: 'anonymous',
+        actorType: 'unauthenticated',
+        authMethod: 'invalid_token',
+        req,
+        httpStatus: 401,
+        durationMs: Date.now() - authStartMs,
+        reason: 'invalid_token',
+      });
       res.status(401).json({ error: 'Authentication token is invalid or expired.' });
-      return false;
+      return null;
     }
-    const email = user.email?.toLowerCase() || '';
-    if (!user.emailVerified || !email || !config.adminEmails.includes(email)) {
+
+    req.authUser = user;
+    if (!user.emailVerified) {
+      emitAdminAuditEvent(logger, {
+        event: 'admin_auth_denied',
+        auditSource: 'server_authoritative',
+        action,
+        outcome: 'access_denied',
+        actorId: pseudonymizeAuditIdentifier(user.uid, 'target', config),
+        actorType: 'non_admin_user',
+        authMethod: 'firebase_user',
+        req,
+        httpStatus: 403,
+        durationMs: Date.now() - authStartMs,
+        reason: 'email_not_verified',
+      });
       res.status(403).json({ error: 'Forbidden: operator access denied.' });
-      return false;
+      return null;
     }
-    return true;
+
+    if (!isAllowlistedAdminUser(user, config)) {
+      emitAdminAuditEvent(logger, {
+        event: 'admin_auth_denied',
+        auditSource: 'server_authoritative',
+        action,
+        outcome: 'access_denied',
+        actorId: pseudonymizeAuditIdentifier(user.uid, 'target', config),
+        actorType: 'non_admin_user',
+        authMethod: 'firebase_user',
+        req,
+        httpStatus: 403,
+        durationMs: Date.now() - authStartMs,
+        reason: 'not_allowlisted_admin',
+      });
+      res.status(403).json({ error: 'Forbidden: operator access denied.' });
+      return null;
+    }
+
+    return {
+      actorId: pseudonymizeAuditIdentifier(user.uid, 'actor', config),
+      actorType: 'admin_user',
+      authMethod: 'firebase_admin_email',
+      uid: user.uid,
+    };
   };
 
   // Protected operational metrics endpoint (requires METRICS_TOKEN or verified admin email)
   app.get(
     '/api/metrics',
     asyncHandler(async (req, res) => {
-      if (!(await authorizeOperator(req, res))) return;
+      const routeStartMs = Date.now();
+      const operator = await authorizeOperator(req, res, 'metrics.read');
+      if (!operator) return;
 
-      const [dbHealth, globalGeminiUsage, globalFeedbackUsage] = await Promise.all([
-        store.healthCheck(),
-        store.getGlobalGeminiUsage(),
-        store.getGlobalFeedbackUsage(config.feedbackGlobalDailyLimit),
-      ]);
-      const dailyReqPct =
-        config.globalGeminiDailyRequests > 0
-          ? Number(((globalGeminiUsage.dailyRequests / config.globalGeminiDailyRequests) * 100).toFixed(2))
-          : 0;
-      const monthlyReqPct =
-        config.globalGeminiMonthlyRequests > 0
-          ? Number(((globalGeminiUsage.monthlyRequests / config.globalGeminiMonthlyRequests) * 100).toFixed(2))
-          : 0;
-      const dailyTokPct =
-        config.globalGeminiDailyTokens > 0
-          ? Number(((globalGeminiUsage.dailyTokens / config.globalGeminiDailyTokens) * 100).toFixed(2))
-          : 0;
-      const monthlyTokPct =
-        config.globalGeminiMonthlyTokens > 0
-          ? Number(((globalGeminiUsage.monthlyTokens / config.globalGeminiMonthlyTokens) * 100).toFixed(2))
-          : 0;
+      try {
+        const [dbHealth, globalGeminiUsage, globalFeedbackUsage] = await Promise.all([
+          store.healthCheck(),
+          store.getGlobalGeminiUsage(),
+          store.getGlobalFeedbackUsage(config.feedbackGlobalDailyLimit),
+        ]);
+        const dailyReqPct =
+          config.globalGeminiDailyRequests > 0
+            ? Number(((globalGeminiUsage.dailyRequests / config.globalGeminiDailyRequests) * 100).toFixed(2))
+            : 0;
+        const monthlyReqPct =
+          config.globalGeminiMonthlyRequests > 0
+            ? Number(((globalGeminiUsage.monthlyRequests / config.globalGeminiMonthlyRequests) * 100).toFixed(2))
+            : 0;
+        const dailyTokPct =
+          config.globalGeminiDailyTokens > 0
+            ? Number(((globalGeminiUsage.dailyTokens / config.globalGeminiDailyTokens) * 100).toFixed(2))
+            : 0;
+        const monthlyTokPct =
+          config.globalGeminiMonthlyTokens > 0
+            ? Number(((globalGeminiUsage.monthlyTokens / config.globalGeminiMonthlyTokens) * 100).toFixed(2))
+            : 0;
 
-      res.json({
-        ok: dbHealth.ok,
-        databaseMode: dbHealth.mode,
-        uptimeSeconds: Math.round(process.uptime()),
-        metrics: metrics.snapshot(),
-        modelHealth: gemini.getModelHealthSnapshot?.() ?? {},
-        poolManager: poolManager.getStatus(),
-        feedbackDelivery: {
-          configured: feedbackMailer.isConfigured(),
-          provider:
-            feedbackMailer.providerName ?? (feedbackMailer.isConfigured() ? 'custom' : 'none'),
-          dailyDate: globalFeedbackUsage.dailyDate,
-          dailyUsed: globalFeedbackUsage.used,
-          dailyLimit: globalFeedbackUsage.limit,
-          dailyRemaining: globalFeedbackUsage.remaining,
-          dailyExhausted: globalFeedbackUsage.exhausted,
-          resetsAtUtc: globalFeedbackUsage.resetAtUtc,
-        },
-        globalGeminiUsage,
-        aiCostSummary: {
-          dailyRequestsUsed: globalGeminiUsage.dailyRequests,
-          dailyRequestsLimit: config.globalGeminiDailyRequests,
-          dailyRequestsUtilizationPct: dailyReqPct,
-          monthlyRequestsUsed: globalGeminiUsage.monthlyRequests,
-          monthlyRequestsLimit: config.globalGeminiMonthlyRequests,
-          monthlyRequestsUtilizationPct: monthlyReqPct,
-          dailyTokensUsed: globalGeminiUsage.dailyTokens,
-          dailyTokensLimit: config.globalGeminiDailyTokens,
-          dailyTokensUtilizationPct: dailyTokPct,
-          monthlyTokensUsed: globalGeminiUsage.monthlyTokens,
-          monthlyTokensLimit: config.globalGeminiMonthlyTokens,
-          monthlyTokensUtilizationPct: monthlyTokPct,
-          maxConcurrentGemini: config.maxConcurrentGemini,
-          configuredModels: {
-            generate: config.geminiModelGenerate,
-            generateFallbacks: config.geminiFallbackModelsGenerate,
-            review: config.geminiModelReview,
-            reviewFallbacks: config.geminiFallbackModelsReview,
-            tutor: config.geminiModelTutor,
-            tutorFallbacks: config.geminiFallbackModelsTutor,
+        emitAdminAuditEvent(logger, {
+          event: 'admin_metrics_access',
+          auditSource: 'server_authoritative',
+          action: 'metrics.read',
+          outcome: 'success',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 200,
+          durationMs: Date.now() - routeStartMs,
+        });
+
+        res.json({
+          ok: dbHealth.ok,
+          databaseMode: dbHealth.mode,
+          uptimeSeconds: Math.round(process.uptime()),
+          metrics: metrics.snapshot(),
+          modelHealth: gemini.getModelHealthSnapshot?.() ?? {},
+          poolManager: poolManager.getStatus(),
+          feedbackDelivery: {
+            configured: feedbackMailer.isConfigured(),
+            provider:
+              feedbackMailer.providerName ?? (feedbackMailer.isConfigured() ? 'custom' : 'none'),
+            dailyDate: globalFeedbackUsage.dailyDate,
+            dailyUsed: globalFeedbackUsage.used,
+            dailyLimit: globalFeedbackUsage.limit,
+            dailyRemaining: globalFeedbackUsage.remaining,
+            dailyExhausted: globalFeedbackUsage.exhausted,
+            resetsAtUtc: globalFeedbackUsage.resetAtUtc,
           },
-        },
-      });
+          globalGeminiUsage,
+          aiCostSummary: {
+            dailyRequestsUsed: globalGeminiUsage.dailyRequests,
+            dailyRequestsLimit: config.globalGeminiDailyRequests,
+            dailyRequestsUtilizationPct: dailyReqPct,
+            monthlyRequestsUsed: globalGeminiUsage.monthlyRequests,
+            monthlyRequestsLimit: config.globalGeminiMonthlyRequests,
+            monthlyRequestsUtilizationPct: monthlyReqPct,
+            dailyTokensUsed: globalGeminiUsage.dailyTokens,
+            dailyTokensLimit: config.globalGeminiDailyTokens,
+            dailyTokensUtilizationPct: dailyTokPct,
+            monthlyTokensUsed: globalGeminiUsage.monthlyTokens,
+            monthlyTokensLimit: config.globalGeminiMonthlyTokens,
+            monthlyTokensUtilizationPct: monthlyTokPct,
+            maxConcurrentGemini: config.maxConcurrentGemini,
+            configuredModels: {
+              generate: config.geminiModelGenerate,
+              generateFallbacks: config.geminiFallbackModelsGenerate,
+              review: config.geminiModelReview,
+              reviewFallbacks: config.geminiFallbackModelsReview,
+              tutor: config.geminiModelTutor,
+              tutorFallbacks: config.geminiFallbackModelsTutor,
+            },
+          },
+        });
+      } catch (err) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_metrics_access',
+          auditSource: 'server_authoritative',
+          action: 'metrics.read',
+          outcome: 'failure',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 500,
+          durationMs: Date.now() - routeStartMs,
+          reason: err instanceof Error ? err.name : 'MetricsError',
+        });
+        throw err;
+      }
     })
   );
 
@@ -1280,13 +1417,44 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/admin/pool/inventory',
     asyncHandler(async (req, res) => {
-      if (!(await authorizeOperator(req, res))) return;
-      const inventory = await poolManager.getInventorySummary();
-      res.json({
-        ok: true,
-        inventory,
-        status: poolManager.getStatus(),
-      });
+      const routeStartMs = Date.now();
+      const operator = await authorizeOperator(req, res, 'pool.inventory.read');
+      if (!operator) return;
+      try {
+        const inventory = await poolManager.getInventorySummary();
+        emitAdminAuditEvent(logger, {
+          event: 'admin_pool_inventory_access',
+          auditSource: 'server_authoritative',
+          action: 'pool.inventory.read',
+          outcome: 'success',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 200,
+          durationMs: Date.now() - routeStartMs,
+        });
+        res.json({
+          ok: true,
+          inventory,
+          status: poolManager.getStatus(),
+        });
+      } catch (err) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_pool_inventory_access',
+          auditSource: 'server_authoritative',
+          action: 'pool.inventory.read',
+          outcome: 'failure',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 500,
+          durationMs: Date.now() - routeStartMs,
+          reason: err instanceof Error ? err.name : 'PoolInventoryError',
+        });
+        throw err;
+      }
     })
   );
 
@@ -1294,7 +1462,9 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/admin/pool/replenish',
     asyncHandler(async (req, res) => {
-      if (!(await authorizeOperator(req, res))) return;
+      const routeStartMs = Date.now();
+      const operator = await authorizeOperator(req, res, 'pool.replenish.trigger');
+      if (!operator) return;
       const body = (req.body ?? {}) as Record<string, unknown>;
       let difficulty: ChallengeDifficulty | undefined;
       if (body.difficulty !== undefined && body.difficulty !== '') {
@@ -1302,6 +1472,19 @@ export async function createApp(deps: AppDependencies = {}) {
           typeof body.difficulty !== 'string' ||
           !VALID_DIFFICULTIES.includes(body.difficulty as ChallengeDifficulty)
         ) {
+          emitAdminAuditEvent(logger, {
+            event: 'admin_pool_replenish',
+            auditSource: 'server_authoritative',
+            action: 'pool.replenish.trigger',
+            outcome: 'invalid_request',
+            actorId: operator.actorId,
+            actorType: operator.actorType,
+            authMethod: operator.authMethod,
+            req,
+            httpStatus: 400,
+            durationMs: Date.now() - routeStartMs,
+            reason: 'invalid_difficulty',
+          });
           res
             .status(400)
             .json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
@@ -1315,6 +1498,19 @@ export async function createApp(deps: AppDependencies = {}) {
           domain = validateRequestedDomain(body.domain);
         } catch (err) {
           const upstream = getUpstreamErrorDetails(err);
+          emitAdminAuditEvent(logger, {
+            event: 'admin_pool_replenish',
+            auditSource: 'server_authoritative',
+            action: 'pool.replenish.trigger',
+            outcome: 'invalid_request',
+            actorId: operator.actorId,
+            actorType: operator.actorType,
+            authMethod: operator.authMethod,
+            req,
+            httpStatus: upstream.status,
+            durationMs: Date.now() - routeStartMs,
+            reason: 'invalid_domain',
+          });
           res.status(upstream.status).json({ error: upstream.message });
           return;
         }
@@ -1323,23 +1519,70 @@ export async function createApp(deps: AppDependencies = {}) {
       if (body.maxToGenerate !== undefined) {
         const parsed = Number(body.maxToGenerate);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5) {
+          emitAdminAuditEvent(logger, {
+            event: 'admin_pool_replenish',
+            auditSource: 'server_authoritative',
+            action: 'pool.replenish.trigger',
+            outcome: 'invalid_request',
+            actorId: operator.actorId,
+            actorType: operator.actorType,
+            authMethod: operator.authMethod,
+            req,
+            httpStatus: 400,
+            durationMs: Date.now() - routeStartMs,
+            reason: 'invalid_max_to_generate',
+          });
           res.status(400).json({ error: 'maxToGenerate must be an integer between 1 and 5.' });
           return;
         }
         maxToGenerate = parsed;
       }
 
-      const result = await poolManager.replenishOnce({
-        difficulty,
-        domain,
-        maxToGenerate,
-        trigger: 'manual',
-      });
-      res.json({
-        ok: true,
-        result,
-        status: poolManager.getStatus(),
-      });
+      try {
+        const result = await poolManager.replenishOnce({
+          difficulty,
+          domain,
+          maxToGenerate,
+          trigger: 'manual',
+        });
+        emitAdminAuditEvent(logger, {
+          event: 'admin_pool_replenish',
+          auditSource: 'server_authoritative',
+          action: 'pool.replenish.trigger',
+          outcome: 'success',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 200,
+          durationMs: Date.now() - routeStartMs,
+          metadata: {
+            difficulty: difficulty ?? 'any',
+            hasDomainFilter: Boolean(domain),
+            maxToGenerate: maxToGenerate ?? config.poolReplenishMaxPerRun,
+          },
+        });
+        res.json({
+          ok: true,
+          result,
+          status: poolManager.getStatus(),
+        });
+      } catch (err) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_pool_replenish',
+          auditSource: 'server_authoritative',
+          action: 'pool.replenish.trigger',
+          outcome: 'failure',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 500,
+          durationMs: Date.now() - routeStartMs,
+          reason: err instanceof Error ? err.name : 'PoolReplenishError',
+        });
+        throw err;
+      }
     })
   );
 
@@ -1347,9 +1590,40 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get(
     '/api/admin/isolation/audit',
     asyncHandler(async (req, res) => {
-      if (!(await authorizeOperator(req, res))) return;
-      const report = await store.auditCampaignIsolation();
-      res.json(report);
+      const routeStartMs = Date.now();
+      const operator = await authorizeOperator(req, res, 'isolation.audit.read');
+      if (!operator) return;
+      try {
+        const report = await store.auditCampaignIsolation();
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_audit_access',
+          auditSource: 'server_authoritative',
+          action: 'isolation.audit.read',
+          outcome: 'success',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 200,
+          durationMs: Date.now() - routeStartMs,
+        });
+        res.json(report);
+      } catch (err) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_audit_access',
+          auditSource: 'server_authoritative',
+          action: 'isolation.audit.read',
+          outcome: 'failure',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 500,
+          durationMs: Date.now() - routeStartMs,
+          reason: err instanceof Error ? err.name : 'IsolationAuditError',
+        });
+        throw err;
+      }
     })
   );
 
@@ -1357,10 +1631,25 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post(
     '/api/admin/isolation/remediate',
     asyncHandler(async (req, res) => {
-      if (!(await authorizeOperator(req, res))) return;
+      const routeStartMs = Date.now();
+      const operator = await authorizeOperator(req, res, 'isolation.remediate.execute');
+      if (!operator) return;
       const body = (req.body ?? {}) as Record<string, unknown>;
 
       if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_remediate',
+          auditSource: 'server_authoritative',
+          action: 'isolation.remediate.execute',
+          outcome: 'invalid_request',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 400,
+          durationMs: Date.now() - routeStartMs,
+          reason: 'invalid_dry_run',
+        });
         res.status(400).json({ error: 'dryRun must be a boolean.' });
         return;
       }
@@ -1368,18 +1657,57 @@ export async function createApp(deps: AppDependencies = {}) {
         body.stripUnverifiedMigrations !== undefined &&
         typeof body.stripUnverifiedMigrations !== 'boolean'
       ) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_remediate',
+          auditSource: 'server_authoritative',
+          action: 'isolation.remediate.execute',
+          outcome: 'invalid_request',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 400,
+          durationMs: Date.now() - routeStartMs,
+          reason: 'invalid_strip_flag',
+        });
         res.status(400).json({ error: 'stripUnverifiedMigrations must be a boolean.' });
         return;
       }
       let targetUids: string[] | undefined;
       if (body.targetUids !== undefined) {
         if (!Array.isArray(body.targetUids) || body.targetUids.length > 500) {
+          emitAdminAuditEvent(logger, {
+            event: 'admin_isolation_remediate',
+            auditSource: 'server_authoritative',
+            action: 'isolation.remediate.execute',
+            outcome: 'invalid_request',
+            actorId: operator.actorId,
+            actorType: operator.actorType,
+            authMethod: operator.authMethod,
+            req,
+            httpStatus: 400,
+            durationMs: Date.now() - routeStartMs,
+            reason: 'invalid_target_uids',
+          });
           res.status(400).json({ error: 'targetUids must be an array of at most 500 user IDs.' });
           return;
         }
         targetUids = [];
         for (const item of body.targetUids) {
           if (typeof item !== 'string' || !/^[a-zA-Z0-9_-]{4,128}$/.test(item.trim())) {
+            emitAdminAuditEvent(logger, {
+              event: 'admin_isolation_remediate',
+              auditSource: 'server_authoritative',
+              action: 'isolation.remediate.execute',
+              outcome: 'invalid_request',
+              actorId: operator.actorId,
+              actorType: operator.actorType,
+              authMethod: operator.authMethod,
+              req,
+              httpStatus: 400,
+              durationMs: Date.now() - routeStartMs,
+              reason: 'invalid_target_uid',
+            });
             res.status(400).json({ error: 'targetUids contains an invalid Firebase UID.' });
             return;
           }
@@ -1387,13 +1715,193 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       }
 
-      const result = await store.remediateCampaignIsolation({
-        dryRun: body.dryRun !== undefined ? body.dryRun : true,
-        targetUids,
-        stripUnverifiedMigrations:
-          body.stripUnverifiedMigrations !== undefined ? body.stripUnverifiedMigrations : true,
+      const dryRun = body.dryRun !== undefined ? body.dryRun : true;
+      const stripUnverifiedMigrations =
+        body.stripUnverifiedMigrations !== undefined ? body.stripUnverifiedMigrations : true;
+      const pseudonymizedTargetIds = targetUids
+        ? targetUids.slice(0, 20).map((uid) => pseudonymizeAuditIdentifier(uid, 'target', config))
+        : undefined;
+
+      try {
+        const result = await store.remediateCampaignIsolation({
+          dryRun,
+          targetUids,
+          stripUnverifiedMigrations,
+        });
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_remediate',
+          auditSource: 'server_authoritative',
+          action: 'isolation.remediate.execute',
+          outcome: 'success',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 200,
+          durationMs: Date.now() - routeStartMs,
+          ...(pseudonymizedTargetIds && pseudonymizedTargetIds.length === 1
+            ? { targetAccountId: pseudonymizedTargetIds[0] }
+            : {}),
+          ...(pseudonymizedTargetIds && pseudonymizedTargetIds.length > 1
+            ? { targetAccountIds: pseudonymizedTargetIds }
+            : {}),
+          ...(targetUids ? { targetAccountCount: targetUids.length } : {}),
+          metadata: {
+            dryRun,
+            stripUnverifiedMigrations,
+          },
+        });
+        res.json(result);
+      } catch (err) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_isolation_remediate',
+          auditSource: 'server_authoritative',
+          action: 'isolation.remediate.execute',
+          outcome: 'failure',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 500,
+          durationMs: Date.now() - routeStartMs,
+          ...(targetUids ? { targetAccountCount: targetUids.length } : {}),
+          reason: err instanceof Error ? err.name : 'IsolationRemediateError',
+          metadata: {
+            dryRun,
+            stripUnverifiedMigrations,
+          },
+        });
+        throw err;
+      }
+    })
+  );
+
+  // Phase 1.14.1: Lightweight, strictly allowlisted endpoint for client-reported Admin Dashboard activity.
+  // Clearly distinguishes client-reported events (auditSource: 'client_reported') from authoritative
+  // server-observed operations. Strictly requires a server-verified Firebase administrator token.
+  app.post(
+    '/api/admin/audit-events',
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    asyncHandler(async (req, res) => {
+      const routeStartMs = Date.now();
+      const ipHash = hashClientIp(req);
+
+      // Guard against unauthenticated/spoofed log flooding before verification
+      try {
+        const ipRl = await store.consumeRateLimit(`admin-audit:ip:${ipHash}`, 120, 60_000);
+        if (!ipRl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(ipRl.retryAfterSeconds));
+          res.status(429).json({
+            error: 'Too many audit requests. Please wait a moment.',
+            errorCode: 'rate_limit_exceeded',
+            retryAfterSeconds: ipRl.retryAfterSeconds,
+          });
+          return;
+        }
+      } catch {
+        res.status(503).json({
+          error: 'Audit logging is temporarily unavailable.',
+          errorCode: 'audit_logging_unavailable',
+        });
+        return;
+      }
+
+      const operator = await authorizeOperator(req, res, 'admin_audit.report', {
+        allowMetricsToken: false,
       });
-      res.json(result);
+      if (!operator) return;
+
+      // Per-admin rate limit (60 events/min per verified administrator)
+      try {
+        const adminRl = await store.consumeRateLimit(
+          `admin-audit:admin:${operator.actorId}`,
+          60,
+          60_000
+        );
+        if (!adminRl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          emitAdminAuditEvent(logger, {
+            event: 'admin_audit_event_rejected',
+            auditSource: 'server_authoritative',
+            action: 'admin_audit.report',
+            outcome: 'rate_limited',
+            actorId: operator.actorId,
+            actorType: operator.actorType,
+            authMethod: operator.authMethod,
+            req,
+            httpStatus: 429,
+            durationMs: Date.now() - routeStartMs,
+            reason: 'rate_limit_exceeded',
+          });
+          res.setHeader('Retry-After', String(adminRl.retryAfterSeconds));
+          res.status(429).json({
+            error: 'Too many audit events submitted. Please wait a moment.',
+            errorCode: 'rate_limit_exceeded',
+            retryAfterSeconds: adminRl.retryAfterSeconds,
+          });
+          return;
+        }
+      } catch {
+        res.status(503).json({
+          error: 'Audit logging is temporarily unavailable.',
+          errorCode: 'audit_logging_unavailable',
+        });
+        return;
+      }
+
+      const validation = validateClientAdminAuditPayload(req.body);
+      if (!validation.ok) {
+        emitAdminAuditEvent(logger, {
+          event: 'admin_audit_event_rejected',
+          auditSource: 'server_authoritative',
+          action: 'admin_audit.report',
+          outcome: 'invalid_request',
+          actorId: operator.actorId,
+          actorType: operator.actorType,
+          authMethod: operator.authMethod,
+          req,
+          httpStatus: 400,
+          durationMs: Date.now() - routeStartMs,
+          reason: validation.reason,
+        });
+        res.status(400).json({
+          error: validation.error,
+          errorCode: 'invalid_audit_event',
+        });
+        return;
+      }
+
+      const valid = validation.value;
+      const targetAccountId = valid.targetUid
+        ? pseudonymizeAuditIdentifier(valid.targetUid, 'target', config)
+        : undefined;
+
+      emitAdminAuditEvent(logger, {
+        event: valid.eventType,
+        auditSource: 'client_reported',
+        action: valid.action,
+        outcome: valid.outcome,
+        actorId: operator.actorId,
+        actorType: operator.actorType,
+        authMethod: operator.authMethod,
+        req,
+        httpStatus: 202,
+        durationMs: Date.now() - routeStartMs,
+        ...(targetAccountId ? { targetAccountId } : {}),
+        ...(valid.clientDurationMs !== undefined
+          ? { clientDurationMs: valid.clientDurationMs }
+          : {}),
+        ...(valid.sourceMode ? { metadata: { sourceMode: valid.sourceMode } } : {}),
+      });
+
+      res.status(202).json({
+        recorded: true,
+        requestId: req.requestId ?? null,
+      });
     })
   );
 

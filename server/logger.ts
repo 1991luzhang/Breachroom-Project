@@ -33,6 +33,20 @@ const SENSITIVE_KEYS = new Set([
   'acceptablealternativeanswers',
   'sealedscenario',
   'stack',
+  'prompt',
+  'prompts',
+  'tutorprompt',
+  'tutorresponse',
+  'transcript',
+  'notes',
+  'draft',
+  'draftstate',
+  'replaydraftstate',
+  'lastsubmittedanswer',
+  'submittedanswer',
+  'solutionbreakdown',
+  'metricstoken',
+  'x-metrics-token',
 ]);
 
 const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
@@ -90,19 +104,23 @@ export class StructuredLogger {
 
   log(level: LogLevel, event: string, meta?: Record<string, unknown>): void {
     if (this.silent) return;
-    const payload = {
-      timestamp: new Date().toISOString(),
-      severity: level.toUpperCase(),
-      event,
-      ...(meta ? (redactObject(meta) as Record<string, unknown>) : {}),
-    };
-    const line = JSON.stringify(payload);
-    if (level === 'error') {
-      console.error(line);
-    } else {
-      // Emit INFO and WARN structured JSON to stdout (standard Cloud Logging convention)
-      // so recoverable warnings do not pollute stderr or trigger error monitors.
-      console.log(line);
+    try {
+      const payload = {
+        timestamp: new Date().toISOString(),
+        severity: level.toUpperCase(),
+        event,
+        ...(meta ? (redactObject(meta) as Record<string, unknown>) : {}),
+      };
+      const line = JSON.stringify(payload);
+      if (level === 'error') {
+        console.error(line);
+      } else {
+        // Emit INFO and WARN structured JSON to stdout (standard Cloud Logging convention)
+        // so recoverable warnings do not pollute stderr or trigger error monitors.
+        console.log(line);
+      }
+    } catch {
+      // Fail-safe: logging sink or serialization failures must never crash requests or the server.
     }
   }
 
@@ -542,14 +560,18 @@ export function attachRequestContext(logger: StructuredLogger, metrics: MetricsR
     res.on('finish', () => {
       if (req.path === '/api/health') return;
       if (!req.path.startsWith('/api/') && res.statusCode < 400) return;
-      logger.info('http_request', {
-        requestId,
-        method: req.method,
-        path: req.path,
-        status: res.statusCode,
-        durationMs: Date.now() - start,
-        authenticated: Boolean(req.authUser?.uid),
-      });
+      try {
+        logger.info('http_request', {
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs: Date.now() - start,
+          authenticated: Boolean(req.authUser?.uid),
+        });
+      } catch {
+        // Fail-safe: request logging failures must never trigger uncaught exceptions.
+      }
     });
 
     next();
